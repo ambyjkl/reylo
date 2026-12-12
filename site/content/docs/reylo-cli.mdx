@@ -391,6 +391,15 @@ Your generator writes its own files directly, then prints one JSON-RPC response 
 
 Both `files` and `warnings` are optional, and `"result": null` is also valid. Return a JSON-RPC `error` object or exit non-zero to fail the run.
 
+## `reylo lsp`
+
+Serves the language server [your editor](/docs/lsp) runs for `.sql` files:
+
+```sh
+reylo lsp
+reylo lsp --dialect postgres
+```
+
 ## `reylo run`
 
 Runs SQL on the database as written, outside any migration's history.
