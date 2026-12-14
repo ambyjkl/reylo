@@ -103,7 +103,7 @@ const guideItems: PageList['groups'][number]['items'] = [
   { title: 'Migrating from Drizzle', href: '/docs/drizzle' },
   { title: 'Migrating from Prisma', href: '/docs/prisma' },
   { title: 'Database per tenant', href: '/docs/database-per-tenant' },
-  { title: 'Table ownership', href: '/docs/table-ownership' },
+  { title: 'Custom lint rules', href: '/docs/custom-lint-rules' },
 ];
 
 const referenceItems: PageList['groups'][number]['items'] = [
