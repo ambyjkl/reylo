@@ -27,6 +27,18 @@ function pkg(manifest: object, files: Record<string, string> = {}, dir = mkdtemp
   return dir;
 }
 
+/** A watch can see more than one change in a single filesystem clock tick. */
+function freezeDirectoryStamp(t: TestContext, ...dirs: string[]) {
+  const stat = fs.statSync;
+  const unchanged = new Map(dirs.map((dir) => [dir, stat(dir, { bigint: true })]));
+  const mock = t.mock.method(fs, "statSync", (path: string, options: fs.StatSyncOptions) => unchanged.get(path) ?? stat(path, options)).mock;
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
 /** The drivers of an app that declares `dependencies` (and `devDependencies`). */
 const of = (dialect: "postgres" | "mysql" | "sqlite", dependencies: string[], devDependencies: string[] = [], files?: Record<string, string>) =>
   installedDrivers(dialect, pkg({ dependencies: Object.fromEntries(dependencies.map((d) => [d, "*"])), devDependencies: Object.fromEntries(devDependencies.map((d) => [d, "*"])) }, files))!.drivers;
@@ -173,17 +185,19 @@ test("a build validates a recursive workspace once across apps and queries, and 
 });
 
 function mockAnalysis(t: TestContext, entry?: string, duringEmit?: () => unknown) {
+  const project = { watched: [] as string[], dialect: "postgres" };
   t.mock.method(Session, "for", async () => ({
-    project: { watched: [], dialect: "postgres" },
+    project,
     analyze: () => ({ ok: true, entry, analysis: { diagnostics: [], params: [], columns: [] } }),
     lex: () => ({ params: [] }),
-    emit: async ({ drivers }: { drivers: string[] }) => {
+    emit: async ({ drivers }: { drivers?: string[] }) => {
       const run = duringEmit;
       duringEmit = undefined;
       await run?.();
-      return { libraries: [], code: entry ? `export default ${JSON.stringify(drivers)}` : drivers.join(",") };
+      return { libraries: [], code: entry ? `export default ${JSON.stringify(drivers)}` : drivers?.join(",") ?? project.dialect };
     },
   }));
+  return project;
 }
 
 test("without a build, concurrent SQL loads share validation but the very next load checks again", async (t) => {
@@ -215,6 +229,30 @@ test("without a build, concurrent SQL loads share validation but the very next l
   assert.notEqual(added.directories, first.directories);
   rmSync(join(db, "package.json"));
   assert.equal((await load(queries[0]!, 0)).code, "pgDriver");
+});
+
+test("stability sampling rechecks only directories still awaiting their own watch", async (t) => {
+  const { web, worker } = recursiveWorkspace();
+  mockAnalysis(t);
+  const { workspace } = await bundledModule(join(web, "q.sql"), "select 1", web);
+  assert.ok(workspace);
+  const dir = join(worker, "new");
+  mkdirSync(dir);
+  freezeDirectoryStamp(t, dir);
+  workspace.invalidate();
+  const before = workspace.listings();
+  const reads = t.mock.method(fs, "readdirSync").mock;
+  syncBuiltinESMExports();
+  try {
+    assert.equal(workspace.listings(), before);
+    assert.deepEqual(reads.calls.map(({ arguments: [path] }) => path), [dir]);
+  } finally {
+    reads.restore();
+    syncBuiltinESMExports();
+  }
+  const db = pkg({ name: "db", dependencies: { postgres: "*" } }, {}, join(dir, "db"));
+  assert.ok(workspace.listings().get(dir)?.members?.has(db));
+  await check(web, ["pgDriver", "postgresJsDriver"]);
 });
 
 test("Vite dev resolves shared workspace directories once and watches new members and each query's own inputs", async (t) => {
@@ -269,6 +307,7 @@ test("Vite dev resolves shared workspace directories once and watches new member
 test("an in-root workspace event during SQL emission reaches the first Vite load", async (t) => {
   const root = pkg({ workspaces: ["packages/**"] });
   const web = pkg({ dependencies: { pg: "*", db: "*" } }, { "q.sql": "select 1" }, join(root, "packages", "web"));
+  freezeDirectoryStamp(t, web);
   const plugin = vite();
   const watcher = new EventEmitter();
   plugin.configResolved({ root: web });
@@ -281,6 +320,36 @@ test("an in-root workspace event during SQL emission reaches the first Vite load
   try {
     const result = await plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, join(web, "q.sql"));
     assert.equal(result?.code, "pgDriver,postgresJsDriver");
+  } finally {
+    plugin.closeBundle();
+  }
+});
+
+test("a workspace watch invalidates all apps even when a directory stamp repeats", async (t) => {
+  const root = pkg({ workspaces: ["packages/**"] });
+  const app = { dependencies: { pg: "*", db: "*" } };
+  const web = pkg(app, { "q.sql": "select 1", "analytics.sql": "select 2" }, join(root, "packages", "web"));
+  const worker = pkg(app, {}, join(root, "packages", "worker"));
+  const db = join(web, "db");
+  mkdirSync(db);
+  freezeDirectoryStamp(t, db);
+  const project = mockAnalysis(t);
+  const plugin = vite();
+  const watcher = new EventEmitter();
+  plugin.configResolved({ root: web });
+  plugin.configureServer({ watcher });
+  const load = (name = "q.sql") => plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, join(web, name));
+  try {
+    assert.equal((await load())?.code, "pgDriver");
+    await check(worker, ["pgDriver"]);
+    // Loading a dialect without a driver list must not retire another query's watch.
+    project.dialect = "clickhouse";
+    assert.equal((await load("analytics.sql"))?.code, "clickhouse");
+    project.dialect = "postgres";
+    pkg({ name: "db", dependencies: { postgres: "*" } }, {}, db);
+    watcher.emit("add", join(db, "package.json"));
+    assert.equal((await load())?.code, "pgDriver,postgresJsDriver");
+    await check(worker, ["pgDriver", "postgresJsDriver"]);
   } finally {
     plugin.closeBundle();
   }
@@ -642,9 +711,55 @@ for (const pattern of ["packages/*", "packages/**"]) test(`Vite applies ignore a
   }
 });
 
+for (const known of [false, true]) test(`a workspace joins Vite's pending env change (already loaded: ${known})`, async (t) => {
+  const root = pkg({ workspaces: ["packages/*"] });
+  const app = pkg({ dependencies: { pg: "*", db: "*" } }, { "q.sql": "select 1", "analytics.sql": "select 2" }, join(root, "packages", "app"));
+  const env = join(root, ".env.local"), db = join(root, "packages", "db");
+  const analytics = join(app, "analytics.sql"), query = join(app, "q.sql");
+  const project = mockAnalysis(t);
+  const plugin = vite();
+  const watcher = Object.assign(new EventEmitter(), { options: { usePolling: true, awaitWriteFinish: { stabilityThreshold: 700 } } });
+  const changed: string[] = [];
+  watcher.on("change", (path) => changed.push(path));
+  plugin.configResolved({ root: app });
+  plugin.configureServer({ watcher });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(fs, "stat", (path: string, _options: unknown, done: (error: null, info?: fs.BigIntStats) => void) =>
+    done(null, fs.statSync(path, { bigint: true, throwIfNoEntry: false })));
+  syncBuiltinESMExports();
+  const load = (id: string) => plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, id);
+  try {
+    project.dialect = "clickhouse";
+    project.watched.push(env);
+    await load(analytics);
+    project.dialect = "postgres";
+    project.watched.length = 0;
+    writeFileSync(env, "X=1");
+    if (!known) t.mock.timers.tick(250); // The env watch starts the window before the first workspace load.
+    assert.equal((await load(query))?.code, "pgDriver");
+    mkdirSync(db);
+    if (!known) writeFileSync(join(db, "package.json"), "{");
+    t.mock.timers.tick(250);
+    t.mock.timers.tick(known ? 700 : 450);
+    if (!known) {
+      assert.deepEqual(changed, []);
+      pkg({ name: "db", dependencies: { postgres: "*" } }, {}, db);
+      t.mock.timers.tick(700);
+      assert.deepEqual(changed, []);
+      t.mock.timers.tick(700);
+    }
+    assert.deepEqual(changed, [analytics, query]);
+    assert.equal((await load(query))?.code, known ? "pgDriver" : "pgDriver,postgresJsDriver");
+  } finally {
+    plugin.closeBundle();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
 test("only manifest writes extend Vite's stability window across a directory swap", async (t) => {
   const root = pkg({ workspaces: ["packages/**"] });
-  const app = pkg({ dependencies: { pg: "*", db: "*" } }, { "q.sql": "select 1" }, join(root, "packages", "app"));
+  const app = pkg({ dependencies: { pg: "*", db: "*" } }, { "q.sql": "select 1", "analytics.sql": "select 2" }, join(root, "packages", "app"));
   const db = pkg({ name: "db" }, {}, join(root, "packages", "db"));
   const other = pkg({ name: "other" }, {}, join(root, "packages", "other"));
   const manifest = join(db, "package.json");
@@ -664,10 +779,13 @@ test("only manifest writes extend Vite's stability window across a directory swa
   watcher.on("change", (path) => changed.push(path));
   plugin.configResolved({ root: app });
   plugin.configureServer({ watcher });
-  mockAnalysis(t);
+  const project = mockAnalysis(t);
   const id = join(app, "q.sql");
   try {
     await plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, id);
+    // The window belongs to the workspace watch, not the most recent SQL load.
+    project.dialect = "clickhouse";
+    await plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, join(app, "analytics.sql"));
     t.mock.timers.tick(250);
     renameSync(db, join(root, "previous"));
     renameSync(join(root, "next"), db);
@@ -688,7 +806,21 @@ test("only manifest writes extend Vite's stability window across a directory swa
     listeners.get(other)!();
     t.mock.timers.tick(350);
     assert.deepEqual(changed, [id]);
-    // A new member was not in the last SQL load's list at all.
+    // The parent reports a new directory before it has a manifest or a watch of its own.
+    const early = join(other, "early");
+    mkdirSync(early);
+    freezeDirectoryStamp(t, other, early);
+    listeners.get(other)!();
+    t.mock.timers.tick(550);
+    writeFileSync(join(early, "package.json"), "{");
+    t.mock.timers.tick(150);
+    assert.deepEqual(changed, [id]);
+    pkg({ name: "early" }, {}, early);
+    t.mock.timers.tick(700);
+    assert.deepEqual(changed, [id]);
+    t.mock.timers.tick(700);
+    assert.deepEqual(changed, [id, id]);
+    // This time the manifest already exists when the parent reports the directory.
     mkdirSync(join(other, "cache"));
     listeners.get(other)!();
     t.mock.timers.tick(550);
@@ -697,12 +829,12 @@ test("only manifest writes extend Vite's stability window across a directory swa
     writeFileSync(join(added, "package.json"), "{");
     listeners.get(other)!();
     t.mock.timers.tick(150);
-    assert.deepEqual(changed, [id]);
+    assert.deepEqual(changed, [id, id]);
     pkg({ name: "added" }, {}, added);
     t.mock.timers.tick(700);
-    assert.deepEqual(changed, [id]);
-    t.mock.timers.tick(700);
     assert.deepEqual(changed, [id, id]);
+    t.mock.timers.tick(700);
+    assert.deepEqual(changed, [id, id, id]);
   } finally {
     plugin.closeBundle();
     t.mock.timers.reset();

@@ -14,11 +14,11 @@ import { analysisWithBases } from "./engine-type.ts";
 import type { Codecs, Library } from "./codecs.ts";
 import type { Dialect } from "./execute.ts";
 import { DIAGNOSTIC, untypedBy, type Analysis, type Lexed } from "./engine-core.ts";
-import { installedDrivers, workspaceListings, type WatchInputs } from "./installed-drivers.ts";
+import { installedDrivers, workspaceWatch, type WatchInputs } from "./installed-drivers.ts";
 
 type ModuleWatches = WatchInputs & {
   /** Recheck membership while Vite waits for writes, before another SQL load. */
-  currentListings?: () => WatchInputs["listings"];
+  workspace?: ReturnType<typeof workspaceWatch>;
 };
 
 export type SqlModule = ModuleWatches & {
@@ -85,11 +85,10 @@ function watchInputs(session: Session, installed?: WatchInputs): ModuleWatches {
   // Driver discovery already checked each path, shared across queries in this build.
   for (const file of installed?.watched ?? []) if (!missing.has(file)) watched.add(file);
   for (const file of installed?.missing ?? []) if (!watched.has(file)) missing.add(file);
-  const root = installed?.root;
   return {
     watched: [...watched], missing: [...missing], directories: installed?.directories ?? [],
     listings: installed?.listings ?? new Map(), manifestDirs: installed?.manifestDirs ?? [],
-    ...(root ? { currentListings: () => workspaceListings(root) } : {}),
+    ...(installed?.root ? { workspace: workspaceWatch(installed.root, installed.listings) } : {}),
   };
 }
 
