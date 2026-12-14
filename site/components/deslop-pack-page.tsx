@@ -158,9 +158,6 @@ export function DeslopPackPage({ data }: { data: ParsedPackPage }) {
             <a className="ds-bar-link" href={DESLOP_REPO_URL} rel="noreferrer noopener" target="_blank">
               GitHub
             </a>
-            <a className="ds-bar-link ds-bar-link-mono" href={data.rawUrl}>
-              <span className="ds-bar-mono-label">Raw .md</span>
-            </a>
             <ThemeToggle />
           </div>
         </div>
