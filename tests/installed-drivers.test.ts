@@ -294,12 +294,16 @@ test("Vite dev watches recursive workspace listings and absent manifests without
   watcher.on("change", (path) => changed.add(path));
   plugin.configResolved({ root: web });
   plugin.configureServer({ watcher });
-  const polls = t.mock.method(fs, "watchFile").mock;
+  const polls = t.mock.method(fs, "stat").mock;
   syncBuiltinESMExports();
   try {
     const load = () => plugin.load.handler.call({ addWatchFile() {}, warn: assert.fail }, id);
     assert.equal((await load())?.code, "pgDriver");
-    assert.ok(polls.callCount() < 30, String(polls.callCount()));
+    // Wait for the first polling round. Only the literal prefix and individual
+    // selectors should need it, never each of the 500 nested directories.
+    await sleep(500);
+    const paths = new Set(polls.calls.map(({ arguments: [path] }) => path));
+    assert.ok(paths.size > 0 && paths.size < 30, String(paths.size));
     pkg({ name: "db", dependencies: { postgres: "*" } }, {}, join(worker, "0"));
     for (const deadline = Date.now() + 5000; !changed.has(id); await sleep(50)) {
       if (Date.now() > deadline) assert.fail("no rebuild for new manifest");

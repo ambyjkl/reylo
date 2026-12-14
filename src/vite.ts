@@ -8,7 +8,7 @@
 // reached `load`, and `.run` was undefined on the string it gave (examples/cloudflare-workers).
 //
 // Both hooks carry a filter, so a host that reads one (Vite from 6.3, Rollup from 4.38, Rolldown) calls them only for a `.sql` id, and Rolldown makes no call into JavaScript for any other module. Each handler checks the id again for an older host, which calls it for every module.
-import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, unwatchFile, watch, watchFile, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, stat, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readSqlFile } from "./sql-text.ts";
@@ -72,17 +72,34 @@ function usesPolling(options: unknown): boolean {
 // directory, or if a link's target can appear without an event in its parent.
 function watchInput(file: string, identity: string | undefined, notify: () => void) {
   let watcher: ReturnType<typeof watch> | undefined;
-  let initial: NodeJS.Timeout;
+  let timer: NodeJS.Timeout;
+  let stopped = false;
+  let version: string | null | undefined;
   const sample = () => {
-    clearTimeout(initial);
-    initial = setTimeout(notify, 250).unref();
+    if (!watcher) {
+      version = undefined;
+      return;
+    }
+    clearTimeout(timer);
+    timer = setTimeout(notify, 250).unref();
   };
+  // watchFile takes its baseline asynchronously and shares the first caller's
+  // interval. Compare even our first sample against discovery, then only rescan
+  // a directory when its stamp changes or a fresh listing needs checking.
+  const check = () => stat(file, { bigint: true, throwIfNoEntry: false }, (error, info) => {
+    if (stopped) return;
+    timer = setTimeout(check, 250).unref();
+    const next = !error && info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : null;
+    if (version === next) return;
+    version = next;
+    notify();
+  });
   const poll = () => {
+    if (stopped) return;
     watcher?.close();
     watcher = undefined;
-    watchFile(file, { persistent: false, interval: 250 }, notify);
-    // The first asynchronous stat can already include a change, even on fallback.
-    sample();
+    clearTimeout(timer);
+    timer = setTimeout(check, 250).unref();
   };
   if (identity) {
     try {
@@ -97,9 +114,9 @@ function watchInput(file: string, identity: string | undefined, notify: () => vo
     }
   } else poll();
   const stop = () => {
-    clearTimeout(initial);
-    if (watcher) watcher.close();
-    else unwatchFile(file, notify);
+    stopped = true;
+    clearTimeout(timer);
+    watcher?.close();
   };
   return { sample, stop };
 }
@@ -157,6 +174,33 @@ export default function reylo() {
   // changing an existing file only the affected modules watch in a build.
   let signals: string | undefined;
   let serial = 0;
+  // A new subscription starts after the build. Keep sending changes to existing
+  // subscriptions meanwhile, even if another plugin fails before writeBundle.
+  let building = false;
+  let skipWrite = false;
+  const unobserved = new Map<string, NodeJS.Timeout | undefined>();
+  function observed(signal: string) {
+    clearTimeout(unobserved.get(signal));
+    unobserved.delete(signal);
+  }
+  function invalidate(signal: string, delay = 500) {
+    observed(signal);
+    writeFileSync(signal, String(++serial));
+    // Back off past the host's build delay. Stop after a minute if a filter ignores
+    // the signal, but a slow build must not spend the new subscription's retry budget.
+    if (delay <= 32_000) unobserved.set(signal, setTimeout(() => invalidate(signal, delay * 2), delay).unref());
+    else if (building) unobserved.set(signal, undefined);
+  }
+  function finish() {
+    building = false;
+    for (const [signal, timer] of unobserved) {
+      clearTimeout(timer);
+      unobserved.set(signal, setTimeout(() => invalidate(signal), 250).unref());
+    }
+  }
+  // The host can still watch the previous graph through writeBundle. Removing its
+  // signals then starts another build. Stop polling now, but unlink at the next start.
+  const retired = new Set<string>();
   const pending = new Map<string, {
     signal: string | undefined; ids: Set<string>; notify: () => void; stop: () => void; rebind: (identity: string | undefined) => void;
     refresh: () => void;
@@ -185,7 +229,7 @@ export default function reylo() {
       const watch = pending.get(file);
       if (!watch) continue;
       if (source !== file && !firstReport(source)) continue;
-      if (watch.signal) writeFileSync(watch.signal, String(++serial));
+      if (watch.signal) invalidate(watch.signal);
       else {
         for (const changes of loading) changes.add(file);
         for (const id of watch.ids) queries.add(id);
@@ -243,7 +287,10 @@ export default function reylo() {
         watch.stop();
         waiting.delete(path);
         pending.delete(path);
-        if (watch.signal) rmSync(watch.signal, { force: true });
+        if (watch.signal) {
+          observed(watch.signal);
+          retired.add(watch.signal);
+        }
       }
     }
     if (next.size) inputs.set(id, next);
@@ -331,6 +378,9 @@ export default function reylo() {
     return files;
   }
   function closeWatches() {
+    retired.clear();
+    for (const timer of unobserved.values()) clearTimeout(timer);
+    unobserved.clear();
     clearTimeout(settling);
     settling = undefined;
     waiting.clear();
@@ -347,9 +397,10 @@ export default function reylo() {
   return {
     name: "reylo",
     enforce: "pre" as const,
-    options(options: { watch?: false | { include?: unknown; exclude?: unknown } | undefined }) {
+    options(options: { watch?: false | { include?: unknown; exclude?: unknown; skipWrite?: boolean | undefined } | undefined }) {
       const watch = options.watch;
       filtered = !!watch && (watch.include != null || watch.exclude != null);
+      skipWrite = !!watch && !!watch.skipWrite;
     },
     configResolved(config: { root: string; server?: { watch?: unknown } }) {
       root = config.root;
@@ -358,6 +409,9 @@ export default function reylo() {
       polling = usesPolling(options);
     },
     buildStart() {
+      building = !dev;
+      for (const file of retired) rmSync(file, { force: true });
+      retired.clear();
       // A dev server starts once for many rebuilds. Only a bounded build can share driver discovery.
       if (!dev) build = {};
     },
@@ -573,20 +627,30 @@ export default function reylo() {
       });
       server.watcher.on("change", (path) => changed(path));
     },
+    watchChange(id: string) {
+      if (unobserved.size) observed(resolve(id));
+    },
     closeWatcher: closeWatches,
     closeBundle() {
       if (dev) closeWatches();
     },
-    async buildEnd(this: { getModuleIds(): Iterable<string> }, error?: Error) {
-      build = undefined;
-      transforms.clear();
-      // A query no longer imported will never reach load again. A failed graph is incomplete:
-      // its inputs must survive so the next fix can rebuild it.
-      if (!dev && !error && inputs.size) {
-        const live = new Set(this.getModuleIds());
-        for (const id of inputs.keys()) if (!live.has(id)) watchChanges(id, []);
-      }
-      await releaseConnections();
+    writeBundle: { order: "post" as const, sequential: true, handler: finish },
+    renderError: { order: "post" as const, sequential: true, handler: finish },
+    buildEnd: {
+      order: "post" as const,
+      sequential: true,
+      async handler(this: { getModuleIds(): Iterable<string> }, error?: Error) {
+        build = undefined;
+        transforms.clear();
+        // A query no longer imported will never reach load again. A failed graph is incomplete:
+        // its inputs must survive so the next fix can rebuild it.
+        if (!dev && !error && inputs.size) {
+          const live = new Set(this.getModuleIds());
+          for (const id of inputs.keys()) if (!live.has(id)) watchChanges(id, []);
+        }
+        await releaseConnections();
+        if (error || skipWrite) finish();
+      },
     },
   };
 }
