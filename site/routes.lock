@@ -79,6 +79,7 @@
 /docs/sqlite
 /docs/sqlserver
 /docs/supabase
+/docs/table-ownership
 /docs/turso
 /docs/typedefs
 /docs/typescript
