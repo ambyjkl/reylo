@@ -133,6 +133,29 @@ export function DeslopPage({ categories, skillMarkdown, examples }: DeslopPagePr
                 Thirty-seven database rules for coding agents. Postgres, MySQL, and SQLite. Pure Markdown.
               </p>
 
+              <dl className="ds-spec">
+                <div>
+                  <dt>Rules</dt>
+                  <dd>37 core rules</dd>
+                </div>
+                <div>
+                  <dt>Stack packs</dt>
+                  <dd>
+                    <a href="#stack-packs">{DESLOP_PACKS.length} packs</a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>License</dt>
+                  <dd>MIT</dd>
+                </div>
+                <div>
+                  <dt>Source</dt>
+                  <dd>
+                    <a href="/deslop.md">Markdown</a>
+                  </dd>
+                </div>
+              </dl>
+
               <div className="ds-actions">
                 <button
                   type="button"
@@ -168,7 +191,7 @@ export function DeslopPage({ categories, skillMarkdown, examples }: DeslopPagePr
             <BlogTocMobile items={tocItems} />
 
             {categories.map((category) => (
-              <section key={category.id} className="ds-section" aria-labelledby={category.id}>
+              <section key={category.id} className="ds-section ds-section-chapter" aria-labelledby={category.id}>
                 <div className="ds-section-head">
                   <h2 id={category.id}>
                     <a className="ds-heading-link" href={`#${category.id}`}>
@@ -207,7 +230,7 @@ export function DeslopPage({ categories, skillMarkdown, examples }: DeslopPagePr
               </section>
             ))}
 
-            <section className="ds-section" aria-labelledby="stack-packs">
+            <section className="ds-section ds-section-appendix" data-kicker="§ A" aria-labelledby="stack-packs">
               <div className="ds-section-head">
                 <h2 id="stack-packs">
                   <a className="ds-heading-link" href="#stack-packs">
@@ -271,7 +294,7 @@ export function DeslopPage({ categories, skillMarkdown, examples }: DeslopPagePr
               </div>
             </section>
 
-            <section className="ds-section" aria-labelledby="install">
+            <section className="ds-section ds-section-appendix ds-section-install" data-kicker="§ B" aria-labelledby="install">
               <div className="ds-section-head">
                 <h2 id="install">
                   <a className="ds-heading-link" href="#install">
