@@ -1,9 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { CompareTable } from './compare-table';
 import { DATABASES, HOSTS, type Logo } from './host-logos';
-import { Foot, Install, Nav } from './home-chrome';
+import { Foot, Install, Nav, type InstallMethod } from './home-chrome';
 import { VARIADIC_SQUARE, VARIADIC_SQUARES } from './variadic-mark';
 import { githubUrl, migrateCompareUrl, migrateDocsUrl } from '@/lib/layout.shared';
+
+const MIGRATE_INSTALLS: readonly InstallMethod[] = [
+  { label: 'curl', command: 'curl -fsSL https://reylo.dev/install.sh | sh' },
+  { label: 'Homebrew', command: 'brew install reylosql/tap/reylo' },
+  { label: 'PowerShell', command: 'irm https://reylo.dev/install.ps1 | iex', prompt: '>' },
+  { label: 'npm', command: 'npm i -g reylo' },
+];
 
 /**
  * Reylo Migrate's landing page, at /migrate (app/routes/migrate.tsx): a hero split in half, the
@@ -30,7 +37,7 @@ export function MigrateLanding({ stars, agentPrompt }: { stars?: number; agentPr
             <span>SQL-first</span> <em>schema and migrations.</em>
           </h1>
           <p className="ml-lede">Model your schema in <code>schema.sql</code>. Generate migrations, or write your own. Works on Postgres, MySQL, SQLite, and SQL Server (preview).</p>
-          <Install docs={migrateDocsUrl} agentPrompt={agentPrompt} />
+          <Install methods={MIGRATE_INSTALLS} docs={migrateDocsUrl} agentPrompt={agentPrompt} />
         </div>
         <div className="ml-hero-visual">
           <SchemaToMigration />
@@ -49,7 +56,7 @@ export function MigrateLanding({ stars, agentPrompt }: { stars?: number; agentPr
 
       <section className="ml-end">
         <h2>Ship faster with Reylo</h2>
-        <Install centered docs={migrateDocsUrl} />
+        <Install centered methods={MIGRATE_INSTALLS} docs={migrateDocsUrl} />
       </section>
 
       <Foot
