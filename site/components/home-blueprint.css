@@ -202,6 +202,10 @@
   overflow: visible;
 }
 
+.rh-bp-mark-migrate {
+  height: 5rem;
+}
+
 .rh-bp-word {
   margin: 1.375rem 0 0;
   font-family: 'Orbitron', var(--font-text);
@@ -210,6 +214,10 @@
   line-height: 1;
   letter-spacing: 0.01em;
   color: var(--color-fd-headings);
+}
+
+.rh-bp-word-migrate {
+  font-size: clamp(2.125rem, 5.5vw, 4rem);
 }
 
 .rh-bp-tagline {
@@ -821,6 +829,10 @@
 
   .rh-bp-mark {
     height: 3.75rem;
+  }
+
+  .rh-bp-mark-migrate {
+    height: 4rem;
   }
 
   .rh-bp-beat {

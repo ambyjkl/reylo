@@ -11,6 +11,42 @@ import './home-landing.css';
  * blog's page doesn't load the homepage's examples.
  */
 
+/** The blog post (content/blog) the announcement banner links: the latest launch, which a patch release never replaces. */
+export const NEWS = { href: '/blog/reylo-0-11-0', title: 'Reylo v0.11 — Codecs, generators, and preview support for SQL Server' };
+
+/** Sticky full-width release banner sitting at the very top of blueprint landing pages, above the main navigation bar. */
+export function StickyAnnouncementBar({ href = NEWS.href, title = NEWS.title }: { href?: string; title?: string } = {}) {
+  return (
+    <div className="rh-top-banner" role="region" aria-label="Latest release">
+      <a className="rh-top-banner-link" href={href}>
+        <span className="rh-new-chip">
+          <span>New</span>
+        </span>
+        <span className="rh-top-banner-title">{title}</span>
+        <span className="rh-top-banner-arrow" aria-hidden="true">
+          →
+        </span>
+      </a>
+    </div>
+  );
+}
+
+/** Precision `+` drafting crosshairs placed on the exact left and right vertical rail intersections. */
+export function Crosshairs({ bottom = false }: { bottom?: boolean }) {
+  return (
+    <>
+      <span className="rh-xhair rh-xhair-tl" aria-hidden="true" />
+      <span className="rh-xhair rh-xhair-tr" aria-hidden="true" />
+      {bottom && (
+        <>
+          <span className="rh-xhair rh-xhair-bl" aria-hidden="true" />
+          <span className="rh-xhair rh-xhair-br" aria-hidden="true" />
+        </>
+      )}
+    </>
+  );
+}
+
 /** The homepage's links: the docs, the playground, Migrate and the blog. */
 const LINKS: [label: string, href: string][] = [
   ['Docs', introUrl],
