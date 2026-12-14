@@ -220,7 +220,7 @@ type Read = { names: Set<string>; runtime: Set<string>; bun: boolean } | undefin
  * A host with a bounded build passes a fresh `build` object for each build, never a dev server's
  * lifetime. Undefined for a dialect whose module names no drivers.
  */
-export function installedDrivers(dialect: Dialect, app: string | null, options: { dir?: string | undefined; declared?: readonly string[] | undefined; workspace?: boolean; build?: object | undefined } = {}): ({ drivers: string[] } & WatchInputs) | undefined {
+export function installedDrivers(dialect: Dialect, app: string | null, options: { dir?: string | undefined; declared?: readonly string[] | undefined; workspace?: boolean; build?: object | undefined; fresh?: boolean } = {}): ({ drivers: string[] } & WatchInputs) | undefined {
   const all = entries(dialect);
   if (!all) return undefined;
   const { dir, declared, workspace = false } = options;
@@ -228,7 +228,7 @@ export function installedDrivers(dialect: Dialect, app: string | null, options: 
   const inputs = [owners];
   const appDir = app === null ? undefined : nearest(resolve(app), owners);
   const sqlDir = appDir && dir !== undefined ? nearest(resolve(dir), owners) : undefined;
-  const result = appDir === undefined ? undefined : readApp(appDir, sqlDir, workspace, options.build);
+  const result = appDir === undefined ? undefined : readApp(appDir, sqlDir, workspace, options.build, options.fresh);
   if (result) inputs.push(...result.inputs);
   const read = result?.read;
   const names = withCarried(dialect, read?.names ?? []);
@@ -298,14 +298,15 @@ export function workspaceWatch(root: string, watched: WatchInputs["listings"]) {
 }
 
 /** One decision per pair of packages. Decisions in the same workspace share its membership and inputs. */
-function readApp(appDir: string, sqlDir: string | undefined, workspace: boolean, build?: object) {
+function readApp(appDir: string, sqlDir: string | undefined, workspace: boolean, build?: object, fresh = false) {
   const key = `${appDir}\0${sqlDir ?? appDir}\0${workspace}`;
   const hit = cache.get(key);
   const current = !hit?.paths?.root || workspaces.get(hit.paths.root)?.packages.paths === hit.paths;
-  if (hit && current && hit.inputs.every((input) => input.current(build))) return hit;
+  if (!fresh && hit && current && hit.inputs.every((input) => input.current(build))) return hit;
   const files = new Inputs(build);
   const inputs = [files];
   const found = workspaceRoot(appDir, files);
+  if (fresh && found !== undefined) workspaces.delete(found);
   let members = undefined;
   if (found !== undefined && (found !== appDir || workspace)) {
     const entry = workspaceAt(found, build);

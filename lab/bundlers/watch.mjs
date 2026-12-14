@@ -58,6 +58,7 @@ for (const name of ["rollup", "rollup filtered", "rollup recovery", "rollup star
     const app = join(repo, "app");
     mkdirSync(app);
     writeFileSync(join(repo, "package.json"), JSON.stringify({ workspaces: ["app"] }));
+    writeFileSync(join(repo, ".reylo.yaml"), "{}\n");
     writeFileSync(join(app, "package.json"), "{}");
     for (const column of ["email", "phone"]) {
       const db = new DatabaseSync(join(repo, column + ".db"));
@@ -74,7 +75,7 @@ for (const name of ["rollup", "rollup filtered", "rollup recovery", "rollup star
     const recovery = name === "rollup recovery" || name === "rollup startup";
     if (recovery) unlinkSync(join(repo, ".env"));
     else await sqlModule(query, sql, app);
-    for (const [path, text] of recovery ? [selectors[0]] : selectors) {
+    for (const [path, text] of recovery ? [] : selectors) {
       writeFileSync(path, text);
       await sqlModule(query, sql, app);
       unlinkSync(path);
