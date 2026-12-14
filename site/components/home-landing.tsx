@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import data from 'virtual:home-examples';
 import { CompareTable } from './compare-table';
 import { Check, Chevron, DatabaseLogo, useDatabaseMenu } from './database-menu';
-import { Foot, Install, Nav, type InstallMethod } from './home-chrome';
+import { Crosshairs, Foot, Install, NEWS, Nav, StickyAnnouncementBar, type InstallMethod } from './home-chrome';
 import { DIALECT_LOGOS } from './dialect-logos';
 import { HOSTS } from './host-logos';
 import { HowItWorksDiagram } from './how-it-works-diagram';
@@ -40,8 +40,7 @@ import './home-blueprint.css';
 
 type Dialect = 'postgres' | 'mysql' | 'sqlite' | 'sqlserver';
 
-/** The blog post (content/blog) the announcement banner links: the latest launch, which a patch release never replaces. */
-export const NEWS = { href: '/blog/reylo-0-11-0', title: 'Reylo v0.11 — Codecs, generators, and preview support for SQL Server' };
+export { NEWS };
 
 const HERO_TAGLINE = 'A SQL-first toolkit for inference, codegen, and migrations';
 
@@ -101,39 +100,6 @@ type Beat = {
 };
 
 /* ── Blueprint chrome ───────────────────────────────────────────────────── */
-
-/** Sticky full-width release banner sitting at the very top of the page, above the main navigation bar. */
-function StickyAnnouncementBar() {
-  return (
-    <div className="rh-top-banner" role="region" aria-label="Latest release">
-      <a className="rh-top-banner-link" href={NEWS.href}>
-        <span className="rh-new-chip">
-          <span>New</span>
-        </span>
-        <span className="rh-top-banner-title">{NEWS.title}</span>
-        <span className="rh-top-banner-arrow" aria-hidden="true">
-          →
-        </span>
-      </a>
-    </div>
-  );
-}
-
-/** Precision `+` drafting crosshairs placed on the exact left and right vertical rail intersections. */
-function Crosshairs({ bottom = false }: { bottom?: boolean }) {
-  return (
-    <>
-      <span className="rh-xhair rh-xhair-tl" aria-hidden="true" />
-      <span className="rh-xhair rh-xhair-tr" aria-hidden="true" />
-      {bottom && (
-        <>
-          <span className="rh-xhair rh-xhair-bl" aria-hidden="true" />
-          <span className="rh-xhair rh-xhair-br" aria-hidden="true" />
-        </>
-      )}
-    </>
-  );
-}
 
 /** Glowing Reylo emblem with near gold and far amber bloom. */
 function GlowingMark() {

@@ -2965,9 +2965,11 @@ html #nd-page .prose :where(code):not(:where(pre code, [class~='not-prose'], [cl
   visibility: visible;
 }
 
-/* Static tabbed windows (`Drivers` and `SchemaKinds`, neither of which turns by itself) hug the
-   chosen tab's height instead of holding blank space for the tallest hidden tab. */
-.ml-kinds .ml-stack > .ml-sql:not([data-on]) {
+/* Static tabbed windows (`Drivers`, `SchemaKinds`, and `DialectMigrations`, none of which turns
+   by itself) hug the chosen tab's height instead of holding blank space or scroll height for a
+   taller hidden tab. */
+.ml-kinds .ml-stack > .ml-sql:not([data-on]),
+.ml-dialects .ml-stack > .ml-sql:not([data-on]) {
   display: none;
 }
 
@@ -2996,13 +2998,8 @@ html #nd-page .prose :where(code):not(:where(pre code, [class~='not-prose'], [cl
   color: var(--ml-win-dim);
 }
 
-/* The diff row's migrations: about nine lines tall, whichever tab shows, each scrolling past that
-   (SQLite's rebuild runs to 25 lines), so the row stays the size of the others. */
-.ml-dialects .ml-stack {
-  max-height: 13rem;
-  overflow-y: auto;
-}
-
+/* The diff row's migrations hug the active dialect's content (no fixed scroll clamp or ghost height
+   from taller hidden tabs) and wrap long statements cleanly. */
 .ml-dialects .ml-sql {
   min-height: 0;
   white-space: pre-wrap;
