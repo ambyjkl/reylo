@@ -1,6 +1,6 @@
 ---
-title: "Reylo v0.12.0"
-description: "Dynamic queries in preview, atomic batches on Neon, libSQL, and Turso, repeated named parameters, exact decimals inside JSON, reylo lsp editor support, and monorepo project inheritance."
+title: "Reylo v0.12.0 — Dynamic queries, LSP, and atomic batching"
+description: "Dynamic queries with .extend() in preview, editor support with reylo lsp, and atomic batching on Neon, libSQL, and Turso."
 date: 2026-12-14
 release: v0.12.0
 ---
@@ -23,13 +23,11 @@ create table posts (
 
 </PageSchema>
 
-Reylo v0.12.0 adds dynamic query clauses with `.extend()` in preview, expands `batch()` to Neon, libSQL, and Turso, supports repeated named parameters, preserves exact decimals inside JSON, and ships `reylo lsp` editor support and monorepo project inheritance ([Upgrading from v0.11.1](#upgrading-from-v0111)).
+Reylo v0.12.0 adds dynamic query clauses with `.extend()` in preview, ships editor support with `reylo lsp`, and expands atomic `batch()` to Neon, libSQL, and Turso ([Upgrading from v0.11.1](#upgrading-from-v0111)).
 
 - [Dynamic queries, in preview](#dynamic-queries-in-preview) with `.extend()` filters, sorting, paging, and counts
-- [Atomic batches on Neon, libSQL, and Turso](#atomic-batches-on-neon-libsql-and-turso) in preview, with dialect-narrowed `BatchClient`
-- [Repeated named parameters](#repeated-named-parameters) and [exact decimals inside JSON](#exact-decimals-inside-json)
-- [Editor support with `reylo lsp`](#editor-support-with-reylo-lsp) and [monorepo project resolution](#monorepo-project-resolution)
-- [CLI, generator protocol, and runtime performance](#cli-generator-protocol-and-runtime-performance), plus [Prisma Postgres and migration reliability](#prisma-postgres-and-migration-reliability)
+- [Editor support with `reylo lsp`](#editor-support-with-reylo-lsp) for VS Code, Zed, Neovim, and Helix
+- [Atomic batching on Neon, libSQL, and Turso](#atomic-batching-on-neon-libsql-and-turso) in preview, with dialect-narrowed `BatchClient`
 
 ## Dynamic queries, in preview
 
@@ -44,7 +42,7 @@ where user_id = :user_id
 Attach dynamic clauses with `.extend()` using the query's `$`-prefixed columns:
 
 ```ts title="main.ts"
-import { limit, orderBy, where } from "reylo";
+import { limit, offset, orderBy, where } from "reylo";
 import userPosts from "./user_posts.sql";
 
 let posts = userPosts;
@@ -53,13 +51,29 @@ if (search !== undefined) {
 }
 
 const page = await posts
-  .extend(orderBy`${userPosts.$published_at} desc nulls last`, limit(20))
+  .extend(
+    where`${userPosts.$published_at} is not null`,
+    orderBy`${userPosts.$published_at} desc nulls last`,
+    limit(20),
+    offset(40),
+  )
   .run(db, { user_id: 3 });
 ```
 
 Each call to `.extend()` returns a new immutable query wrapping the base statement in `select * from (…) reylo_query`, which Postgres, MySQL, and SQLite merge so table indexes still apply. Use `sql` for reusable fragments, `QueryColumns<Row>` to type shared column helpers, `offset(n)` alongside `limit(n)` for pagination, and `count()` to return the filtered row count as a `number`.
 
-## Atomic batches on Neon, libSQL, and Turso
+## Editor support with `reylo lsp`
+
+Point your editor at `reylo lsp` for live database diagnostics, inferred types on hover, schema completion, and go-to-definition across `.sql` files ([#349](https://github.com/reylosql/reylo/pull/349), [#895](https://github.com/reylosql/reylo/pull/895), [#897](https://github.com/reylosql/reylo/pull/897)):
+
+```sh
+# VS Code
+code --install-extension reylo.reylo
+```
+
+Setup instructions for VS Code, Zed (`reylo-lsp`), Neovim, and Helix are on the [LSP docs page](https://reylo.dev/docs/lsp). Analysis and schema reads run on separate two-worker pools so one locked database does not stall diagnostics for another project, and switching project roots or database URLs discards the previous database's cached schema and diagnostics.
+
+## Atomic batching on Neon, libSQL, and Turso
 
 Reylo's preview `batch()` helper now runs on every supported driver with an atomic batch API, keeping tuple return types across statements ([#889](https://github.com/reylosql/reylo/pull/889)):
 
@@ -73,73 +87,13 @@ Reylo's preview `batch()` helper now runs on every supported driver with an atom
 
 Mixing dialects in one batch or passing an unsupported driver is a type error. The `BatchClient` type now accepts a dialect parameter (`BatchClient<"sqlite">`, `BatchClient<"postgres">`) to match the queries a wrapper runs.
 
-## Repeated named parameters
+## Other improvements
 
-Statements can reuse a `:name` parameter across Postgres (including Slonik), MySQL, SQLite, and SQL Server ([#832](https://github.com/reylosql/reylo/pull/832), [#855](https://github.com/reylosql/reylo/pull/855), [#867](https://github.com/reylosql/reylo/pull/867)):
-
-```sql title="update_email.sql"
--- users.email is nullable; the comparison narrows :email to string (not null)
-update users
-set email = :email
-where id = :id and email <> :email
-```
-
-Reylo intersects every use of a repeated parameter to infer the narrowest type valid at all positions, allowing `null` only when every use accepts it.
-
-## Exact decimals inside JSON
-
-Decimals inside query-built JSON on Postgres, MySQL, and SQL Server (including decimal `sum` and `avg` aggregates) now return exact digits as `string`, or your configured `js.codecs.decimal` type ([#865](https://github.com/reylosql/reylo/pull/865)). Previously they passed through `JSON.parse` as numbers, rounding `1.23456789012345678901` to `1.2345678901234567` and dropping the trailing zero from `12.50`. The runtime reads raw digits through `JSON.parse`'s reviver `context.source` only on queries whose built JSON contains a decimal, adding no overhead elsewhere.
-
-## Editor support with `reylo lsp`
-
-Point your editor at `reylo lsp` for live database diagnostics, inferred types on hover, schema completion, and go-to-definition across `.sql` files ([#349](https://github.com/reylosql/reylo/pull/349), [#895](https://github.com/reylosql/reylo/pull/895), [#897](https://github.com/reylosql/reylo/pull/897)):
-
-```sh
-# VS Code
-code --install-extension reylo.reylo
-```
-
-Setup instructions for VS Code, Zed (`reylo-lsp`), Neovim, and Helix are on the [LSP docs page](https://reylo.dev/docs/lsp). Analysis and schema reads now run on separate two-worker pools so one locked database does not stall diagnostics for another project, and when a SQL edit resolves a different project root or database URL, `reylo lsp` discards the previous database's schema, diagnostics, and inferred types.
-
-## Monorepo project resolution
-
-Workspace packages without their own Reylo configuration now inherit the nearest configured ancestor package across the type checker, bundlers, `reylo/register`, Jest, and the `reylo` CLI without setting `REYLO_CONFIG` ([#873](https://github.com/reylosql/reylo/pull/873), [#886](https://github.com/reylosql/reylo/pull/886), [#913](https://github.com/reylosql/reylo/pull/913)):
-
-- Incremental `tsc` builds, editor sessions, and bundler watch mode track project ownership changes when `.reylo.yaml`, manifests, or `reylo/migrations` appear or move ([#894](https://github.com/reylosql/reylo/pull/894), [#906](https://github.com/reylosql/reylo/pull/906), [#920](https://github.com/reylosql/reylo/pull/920), [#923](https://github.com/reylosql/reylo/pull/923)).
-- Packages inside one TypeScript session that share an explicit `.reylo.yaml` and connection settings reuse one database session and in-flight schema read, cutting a 12-package warm open from 76.2 ms to 27.4 ms and database connections from 13 to 1 ([#912](https://github.com/reylosql/reylo/pull/912)).
-- Workspace driver discovery is shared across query directories instead of rescanning the workspace per directory ([#892](https://github.com/reylosql/reylo/pull/892)).
-
-## CLI, generator protocol, and runtime performance
-
-Pass `--format json` or `--format jsonl` to `reylo run` to emit query results directly to stdout for scripts and agents ([#909](https://github.com/reylosql/reylo/pull/909)):
-
-```terminal
-$ reylo run --format json 'select id, email, bio from users'
-[
-  { "id": "1", "email": "ada@example.com", "bio": "Wrote the first program" },
-  { "id": "2", "email": "grace@example.com", "bio": null }
-]
-```
-
-Code generation moves the TypeScript emitter into the `reylo` CLI behind `-g <name>`, adds exact-token `text` and `bind` metadata, flattens `SchemaDescriptor`, and publishes the [Protocol reference](https://reylo.dev/docs/protocol) ([#859](https://github.com/reylosql/reylo/pull/859), [#861](https://github.com/reylosql/reylo/pull/861), [#866](https://github.com/reylosql/reylo/pull/866), [#874](https://github.com/reylosql/reylo/pull/874)). Passing files in `reylo lint` now print with a `✓` prefix ([#896](https://github.com/reylosql/reylo/pull/896)).
-
-Caching per-module decoding and JSON plans cuts Reylo's JavaScript `.run()` overhead across Postgres, MySQL, and SQLite, measured on an 8-core VM replaying recorded `pg` results ([#882](https://github.com/reylosql/reylo/pull/882), [#883](https://github.com/reylosql/reylo/pull/883)):
-
-| Workload | Before | After |
-| --- | ---: | ---: |
-| One-row query (`select * from customers where id = :id`) | 9.7 µs | 2.1 µs |
-| One-row queries across 4 endpoints | 10.2 µs | 2.6 µs |
-| 11 Northwind benchmark endpoints (summed) | 198 µs | 112 µs |
-
-Runtime JSON Schema validation drops a 1,000-object `uniqueItems` check from 62.34 ms to 2.33 ms ([#899](https://github.com/reylosql/reylo/pull/899)), and `reylo analyze` and `reylo lint` now pipeline Postgres queries across files ([#908](https://github.com/reylosql/reylo/pull/908)). Caching each query's previous verified schema cuts the first check after reverting a migration across 48 Postgres queries at 25 ms latency from 14.46 s to 0.74 s ([#907](https://github.com/reylosql/reylo/pull/907)).
-
-## Prisma Postgres and migration reliability
-
-Reylo Migrate now supports Prisma Postgres alongside concurrent-index recovery on Postgres and asynchronous constraint validation on Aurora DSQL:
-
-- **Prisma Postgres:** Migrate leaves the platform's built-in `prisma_postgres` extension untouched so `init`, `new`, `reset`, and `shadow_url` work directly, covered in the [Prisma Postgres guide](https://reylo.dev/docs/prisma-postgres) ([#824](https://github.com/reylosql/reylo/pull/824), closes [#816](https://github.com/reylosql/reylo/issues/816)).
-- **Postgres concurrent indexes:** When a deploy is interrupted mid-build, `reylo migrate deploy` now detects and records finished concurrent index builds or drops, and names the blocking process on lock or statement timeout ([#880](https://github.com/reylosql/reylo/pull/880), closes [#879](https://github.com/reylosql/reylo/issues/879)).
-- **Aurora DSQL constraints:** Adding `CHECK` or foreign key constraints to existing tables splits asynchronous validation into its own migration and waits for the validation job before recording success ([#904](https://github.com/reylosql/reylo/pull/904)).
+- Repeated named parameters (`:name`) now work across Postgres (including Slonik), MySQL, SQLite, and SQL Server, taking the narrowest type matching every use ([#832](https://github.com/reylosql/reylo/pull/832), [#855](https://github.com/reylosql/reylo/pull/855), [#867](https://github.com/reylosql/reylo/pull/867)).
+- Decimals inside query-built JSON on Postgres, MySQL, and SQL Server now decode as exact `string` values (or `js.codecs.decimal`) instead of rounded JavaScript numbers ([#865](https://github.com/reylosql/reylo/pull/865)).
+- Monorepo packages without their own `.reylo.yaml` inherit the nearest configured ancestor package across the type checker, bundlers, `reylo/register`, Jest, and the `reylo` CLI, and share database sessions across packages in one TypeScript session ([#873](https://github.com/reylosql/reylo/pull/873), [#886](https://github.com/reylosql/reylo/pull/886), [#912](https://github.com/reylosql/reylo/pull/912), [#913](https://github.com/reylosql/reylo/pull/913)).
+- Pass `--format json` or `--format jsonl` to `reylo run` for machine-readable stdout ([#909](https://github.com/reylosql/reylo/pull/909)), run generators via `reylo generate -g <name>` ([#859](https://github.com/reylosql/reylo/pull/859), [#861](https://github.com/reylosql/reylo/pull/861), [#874](https://github.com/reylosql/reylo/pull/874)), and benefit from cached per-module `.run()` decoders and faster JSON Schema checks ([#882](https://github.com/reylosql/reylo/pull/882), [#883](https://github.com/reylosql/reylo/pull/883), [#899](https://github.com/reylosql/reylo/pull/899)).
+- Reylo Migrate adds [Prisma Postgres](https://reylo.dev/docs/prisma-postgres) support ([#824](https://github.com/reylosql/reylo/pull/824), closes [#816](https://github.com/reylosql/reylo/issues/816)), recovers finished Postgres concurrent index builds after interrupted deploys ([#880](https://github.com/reylosql/reylo/pull/880), closes [#879](https://github.com/reylosql/reylo/issues/879)), and splits asynchronous constraint validation on Aurora DSQL ([#904](https://github.com/reylosql/reylo/pull/904)).
 
 ## Upgrading from v0.11.1
 
