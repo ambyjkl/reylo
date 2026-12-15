@@ -399,11 +399,12 @@ function pairedAnew(fields: readonly Field[], columns: Columns | undefined, rena
  * the declared one (a column a migration retyped or replaced) is read by its type. Postgres gives an
  * array of every rank one oid, so an array's kind is compared without its rank. A row type's oid
  * (`record`, a shared catalog's) says nothing of its fields, and the declaration does; nor does a
- * type the database created, which the declaration names.
+ * type the database created, which the declaration names. A cursor cannot look up those types
+ * while the portal is open, so it requires a known built-in.
  */
-function fits(f: Field, c: Columns[number]): boolean {
+export function fits(f: Field, c: Columns[number], requireBuiltin = false): boolean {
   const b = ROW_OIDS.has(f.oid) ? undefined : builtin(f.oid);
-  return b === undefined || rankless(b.kind) === rankless(c[1]);
+  return b === undefined ? !requireBuiltin : rankless(b.kind) === rankless(c[1]);
 }
 
 const rankless = (kind: Kind): Kind => {
@@ -517,7 +518,7 @@ function pgTypes(key: object, exact = false) {
 }
 type PgTypes = ReturnType<typeof pgTypes>;
 
-const refuseBinary = () =>
+export const refuseBinary = () =>
   new TypeError(`Reylo cannot read this pg client's results: it was set up with binary: true (or pg.defaults.binary), which pg 8 reads wrong (an int8 comes back as another number). Reylo decodes every value from the server's text; leave binary off.`);
 
 // pg's native client (pg.native, over pg-native) ignores the `types` a query passes, so Reylo's
@@ -634,7 +635,7 @@ async function effectPostgres(effect: Extract<EffectSql[typeof EFFECT_SQL], { di
 }
 
 /** A decoder table that keeps every value its text: the catalog's rows, whatever the app registered. */
-const asText = { getTypeParser: () => (x: string) => x };
+export const asText = { getTypeParser: () => (x: string) => x };
 
 /**
  * Neon's neon(), a function in every version, with transaction(): an object with a query() and a
@@ -1272,30 +1273,29 @@ const slonikTags = new Map<string, SlonikTag>();
 type NodeProcess = { argv?: string[]; cwd(): string; getBuiltinModule?(id: string): { createRequire(from: string): (id: string) => unknown } | undefined };
 
 /**
- * The app's own `slonik`, the package its pool came from, loaded the first time a Slonik client is
- * passed. It is required through Node's `createRequire`, reached with `process.getBuiltinModule`
+ * The app's own driver package, loaded on first use. It is required through Node's
+ * `createRequire`, reached with `process.getBuiltinModule`
  * (Node 20.16 and Bun) rather than an import, so that a bundler finds nothing to resolve or warn
- * about in an app without Slonik; from the app's entry script, then from its working directory.
+ * about in an app without it; from the app's entry script, then from its working directory.
  */
-function loadSlonik(): SlonikModule {
-  if (slonikModule) return slonikModule;
+export function appPackage<T>(name: string, why: string): T {
   const proc = (globalThis as { process?: NodeProcess }).process;
   const createRequire = proc?.getBuiltinModule?.("node:module")?.createRequire;
-  if (!proc || !createRequire) throw new TypeError(`Reylo runs a query on Slonik with a sql tag from the app's own slonik package, which it loads through Node's process.getBuiltinModule, and this runtime has none.`);
+  if (!proc || !createRequire) throw new TypeError(`${why}, which it loads through Node's process.getBuiltinModule, and this runtime has none.`);
   let failure: unknown;
   for (const from of [proc.argv?.[1], `${proc.cwd()}/`]) {
     if (!from) continue;
     try {
-      return (slonikModule = createRequire(from)("slonik") as SlonikModule);
+      return createRequire(from)(name) as T;
     } catch (e) {
       failure = e;
     }
   }
-  throw new TypeError(`Reylo runs a query on Slonik with a sql tag from the app's own slonik package, which it could not load (a server that is bundled keeps slonik external, so that it loads from node_modules at run time): ${(failure as Error).message}`);
+  throw new TypeError(`${why}, which it could not load (a server that is bundled keeps ${name} external, so that it loads from node_modules at run time): ${(failure as Error).message}`);
 }
 
 function slonikTag(c: AnyClient): SlonikTag {
-  const { createSqlTag } = loadSlonik();
+  const { createSqlTag } = (slonikModule ??= appPackage<SlonikModule>("slonik", "Reylo runs a query on Slonik with a sql tag from the app's own slonik package"));
   // The parsers the app made its pool with, which a pool names on `configuration` and its
   // connections, transactions and savepoints on `clientConfiguration` (not in Slonik's types).
   const own = ((c.configuration ?? c.clientConfiguration)?.typeParsers as SlonikTypeParser[] | undefined)?.map((p) => p.name) ?? [];

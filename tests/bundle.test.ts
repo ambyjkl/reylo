@@ -37,6 +37,7 @@ const ELSEWHERE: Record<string, RegExp> = {
   "postgres.js": /as on postgres\.js/,
   "Bun.sql": /as on Bun\.sql/,
   "pg-promise": /a pg-promise database/,
+  "Postgres cursor": /client_connection_check_interval/,
   "mariadb": /as on mariadb's pool/,
   "libSQL": /as on @libsql\/client/,
   "Postgres's catalog reading": /pg_catalog\.pg_attribute/,
@@ -53,7 +54,7 @@ const HELD: Record<Dialect, string[]> = {
 };
 
 /** "reylo/module", which a module a build step writes imports, from the sources. */
-const ALIAS = { "reylo/module": join(ROOT, "src", "module.ts") };
+const ALIAS = { "reylo/module": join(ROOT, "src", "module.ts"), reylo: join(ROOT, "src", "index.ts") };
 
 /** The module a build step writes for a statement of one int column, on each dialect's usual driver alone: pg, mysql2, better-sqlite3. */
 const MODULE: Record<Dialect, string> = {
@@ -80,6 +81,16 @@ test("a bundle of a query holds its dialect's drivers, and no other dialect's no
     for (const path of ["src/codecs.ts", "src/geojson.ts", "src/postgres-types.ts"]) assert.ok(!files.includes(path), `${dialect} holds ${path}`);
     for (const [part, marker] of Object.entries(ELSEWHERE)) assert.equal(marker.test(text), HELD[dialect].includes(part), `${dialect}: ${part}`);
   }
+});
+
+test("only a bundle that imports stream holds the Postgres cursor", async () => {
+  const read = MODULE.postgres.replace('cardinality: "one"', 'cardinality: "many", readOnly: true');
+  const ordinary = await bundle(`import { batch } from "reylo"; export { batch };\n${read}`);
+  assert.ok(!ordinary.files.includes("src/stream.ts"));
+  assert.doesNotMatch(ordinary.text, /pg-cursor|client_connection_check_interval/);
+  const cursor = await bundle(`import { stream } from "reylo";\n${read}\nexport const rows = pool => stream(pool, q);`);
+  assert.ok(cursor.files.includes("src/stream.ts"));
+  assert.match(cursor.text, /client_connection_check_interval/);
 });
 
 test("a bundle holds js.codecs and Postgres's rarer types where a module passes them", async () => {

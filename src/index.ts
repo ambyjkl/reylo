@@ -5,12 +5,13 @@ import type { SqlMode } from "./engine-core.ts";
 import type { CodecRuntime, Libraries, Plan } from "./codecs.ts";
 import type { StandardTypedV1 } from "./standard.ts";
 import { standardQuery, type StandardQueryV1 } from "./standard-query.ts";
+import { errorsAt, MODULE } from "./query-internals.ts";
 import { watcherOf, type StandardWatchV1 } from "./standard-watch.ts";
 import type { Structured } from "./rows.ts";
 import { lastOfEach, type RowBuilder } from "./row.ts";
 import type { Checks } from "./checks.ts";
 import { allValueChecks, type ValueChecks } from "./value-checks.ts";
-import { allReaders, DecodeError, numbersInJson, READ_KINDS, withKinds, writeJson, installPostgresTypes, installReaders, installedReaders, ParameterError, scalarKinds, stale, withinDimensions, holdsArray, holdsJsonArray, type Columns, type JsonNumbers, type PostgresTypes, type Readers } from "./values.ts";
+import { allReaders, numbersInJson, READ_KINDS, withKinds, writeJson, installPostgresTypes, installReaders, installedReaders, scalarKinds, stale, withinDimensions, holdsArray, holdsJsonArray, type Columns, type JsonNumbers, type PostgresTypes, type Readers } from "./values.ts";
 import { postgresTypes } from "./postgres-types.ts";
 import { codecRuntime } from "./codecs.ts";
 import type { QueryError } from "./query-error.ts";
@@ -31,6 +32,7 @@ export type { BatchClient, ClickhouseClient, ClientFor, Dialect, Inputs, MysqlCl
 export type { QueryTrace } from "./trace.ts";
 export type { StandardQueryV1 } from "./standard-query.ts";
 export type { StandardWatchV1 } from "./standard-watch.ts";
+export { stream } from "./stream.ts";
 export { checks } from "./checks.ts";
 export { codecRuntime, type CodecRuntime } from "./codecs.ts";
 export { postgresTypes } from "./postgres-types.ts";
@@ -370,13 +372,17 @@ const DRIVERS: { readonly [D in Dialect]: readonly DriverClient<D, any>[] | unde
 /** Each dialect's half of the run time, for a query defined by hand, which names its dialect. */
 const RUNTIMES: { readonly [D in Dialect]: Runtime<D> } = { postgres, mysql, sqlite, clickhouse, sqlserver };
 
+type HandDefinition<C, D> = QueryDefinition & { dialect: D; cardinality?: C };
+
 /**
  * A query, from its definition: a query defined by hand names its dialect. A module a build step
  * writes calls its dialect's own define function instead (`definePostgresQuery`, `defineMysqlQuery`,
  * `defineSqliteQuery`, `defineSqlserverQuery`), which alone names that dialect's half of the run time,
  * so that a bundle holds no other dialect's drivers and error codes.
  */
-export function defineQuery<Params, Row, C extends Cardinality, D extends Dialect>(def: QueryDefinition & { dialect: D; cardinality?: C }): Query<Params, Row, C, D> & QueryColumns<Row> {
+export function defineQuery<Params, Row, C extends Cardinality, D extends Dialect>(def: HandDefinition<C, D> & { params: readonly never[] }): Query<Params, Row, C, D> & QueryColumns<Row> & { readonly params: readonly [] };
+export function defineQuery<Params, Row, C extends Cardinality, D extends Dialect>(def: HandDefinition<C, D>): Query<Params, Row, C, D> & QueryColumns<Row>;
+export function defineQuery<Params, Row, C extends Cardinality, D extends Dialect>(def: HandDefinition<C, D>): Query<Params, Row, C, D> & QueryColumns<Row> {
   // A query defined by hand may name no columns, whose created types the catalog says.
   if (def.dialect === "postgres") installPostgresCatalog(postgresCatalog);
   const drivers = def.drivers ?? DRIVERS[def.dialect];
@@ -463,15 +469,13 @@ function define<Params, Row, C extends Cardinality, D extends Dialect>(runtime: 
   return queryOf<Params, Row, C, D>(module);
 }
 
-/** The key of each query's module, which its clauses are assembled over (src/clauses.ts): a registered symbol, so that a query another copy of reylo built has one too. */
-const MODULE: unique symbol = Symbol.for("reylo.module") as never;
-
 /** The query object of a module: `define`'s, and one with clauses. */
 function queryOf<Params, Row, C extends Cardinality, D extends Dialect>(module: QueryModule<D>): Query<Params, Row, C, D> & QueryColumns<Row> {
   const { dialect, runtime } = module;
   const cardinality = (module.cardinality ?? "many") as C;
   // Reylo's own errors about the query start with its file.
   const where = module.source ? `${module.source}: ` : "";
+  const named = errorsAt(where);
   const def = { sql: module.sql, params: module.params, source: module.source, value: module.value };
   const query: Query<Params, Row, C, D> = {
     dialect,
@@ -658,18 +662,6 @@ function queryOf<Params, Row, C extends Cardinality, D extends Dialect>(module: 
     }
     return rows;
   }
-  // Reylo's errors about a parameter's value or a column's value take the file, as the row counts'
-  // below do. The driver's own errors, and Reylo's about the client, pass through as they are.
-  function named(error: unknown): unknown {
-    if (where && (error instanceof ParameterError || error instanceof DecodeError) && !error.message.startsWith(where)) {
-      const message = error.message;
-      error.message = where + message;
-      // V8 writes the stack when it is first read, with the message as it is then; a stack written
-      // earlier (read before, or on Bun) still has the old message in its first line.
-      if (typeof error.stack === "string" && !error.stack.includes(error.message)) error.stack = error.stack.replace(message, () => error.message);
-    }
-    return error;
-  }
   const element = def.value ? onlyValue : (row: unknown) => row;
   function materialize(rows: Row[]): Materialize<Row, C> {
     switch (cardinality) {
@@ -685,6 +677,7 @@ function queryOf<Params, Row, C extends Cardinality, D extends Dialect>(module: 
         return (rows.length ? element(rows[0]) : null) as Materialize<Row, C>;
     }
   }
-  Object.defineProperty(query, MODULE, { value: module });
+  // A stream may come from another bundle, with different ParameterError and DecodeError classes.
+  Object.defineProperty(query, MODULE, { value: Object.assign(module, { named }) });
   return query as Query<Params, Row, C, D> & QueryColumns<Row>;
 }
