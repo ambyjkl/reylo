@@ -50,7 +50,7 @@ where user_id = $1
 ) reylo_query where (reylo_query."title" ilike $2) and (reylo_query."published_at" is not null) order by reylo_query."published_at" desc nulls last limit $3 offset $4
 ```
 
-Postgres, MySQL, and SQLite merge the wrapper into plain statements so the planner uses your indexes. If the statement groups or aggregates rows, or uses `DISTINCT` or window functions, outer filters may run afterward. With `count()`, Reylo selects `count(*)` over the same wrapper.
+Postgres, MySQL, and SQLite merge the wrapper into plain statements so the planner uses your indexes. Turso's own engine doesn't merge it yet ([tursodatabase/turso#1534](https://github.com/tursodatabase/turso/issues/1534)), so an `.extend()` query reads every row there. If the statement groups or aggregates rows, or uses `DISTINCT` or window functions, outer filters may run afterward. With `count()`, Reylo selects `count(*)` over the same wrapper.
 
 </Accordion>
 </Accordions>
