@@ -122,16 +122,27 @@ const PACK_GROUP_SINGULAR: Record<(typeof DESLOP_PACK_GROUP_ORDER)[number], stri
   runtime: 'Runtime pack',
 };
 
+/** Drop redundant database dialect lists from tool-specific (ORM / driver) pack targets. */
+function stripToolDialects(target: string): string {
+  return target
+    .replace(/;\s*[^;]*(?:Postgres|MySQL|SQLite)[^;]*$/i, '')
+    .replace(/\s+on\s+(?:Postgres|MySQL|SQLite)(?:[\s,&]+(?:and\s+)?(?:Postgres|MySQL|SQLite))*\s*$/i, '')
+    .trim();
+}
+
 /** Split `*Verified: YYYY-MM-DD (target detail)*` into a crisp date and target note for the spec strip. */
-function parseVerified(raw: string): { date: string | null; target: string | null } {
+function parseVerified(raw: string, stripDialects: boolean): { date: string | null; target: string | null } {
   const match = /^Verified:\s*(\d{4}-\d{2}-\d{2})(?:\s*\((.+)\))?$/i.exec(raw.trim());
   if (!match) return { date: null, target: null };
-  return { date: match[1] ?? null, target: match[2]?.trim() ?? null };
+  const rawTarget = match[2]?.trim() ?? null;
+  const target = rawTarget ? (stripDialects ? stripToolDialects(rawTarget) : rawTarget) : null;
+  return { date: match[1] ?? null, target };
 }
 
 export function DeslopPackPage({ data }: { data: ParsedPackPage }) {
   const [copiedPack, setCopiedPack] = useState(false);
-  const { date: verifiedDate, target: verifiedTarget } = parseVerified(data.verified);
+  const isToolPack = data.pack.group === 'orm' || data.pack.group === 'driver';
+  const { date: verifiedDate, target: verifiedTarget } = parseVerified(data.verified, isToolPack);
 
   const hasToc = data.toc.length >= 2;
   const tocItems: BlogTocItem[] = data.toc.map((item) => ({
