@@ -4548,15 +4548,27 @@ async fn db_push_watch_syncs_again_when_schema_sql_changes(mut p: P) {
     p.schema(&format!("create table users (id {id});"));
     assert_eq!(p.run(async |o, log| reylo_migrate::dev(o, false, log).await).await, 0, "{}", p.peek());
     p.output();
-    // A save to schema.sql a moment after the first run starts the second.
+    // A save to schema.sql while the watcher waits starts the second run. The first run's block opens
+    // once it is over, refused or not, and queues the save on the scenario's one-thread runtime,
+    // where it runs at the watcher's first wait for a change: the first run reads schema.sql as it
+    // was however long it takes, and the save is never one made during a run.
     let schema = p.dir.join("schema.sql");
     let later = format!("create table users (id {id}, bio {text});");
-    let saver = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        std::fs::write(schema, later).unwrap();
-    });
-    assert_eq!(p.run(async |o, log| reylo_migrate::db_push_watch(o, false, &Default::default(), Some(2), log).await).await, 0, "{}", p.peek());
-    saver.join().unwrap();
+    let mut saver = None;
+    let code = p.run(async |o, log| {
+        let mut save = |l: &str| {
+            log(l);
+            if saver.is_none() && l.is_empty() {
+                let (schema, later) = (schema.clone(), later.clone());
+                saver = Some(tokio::spawn(async move { std::fs::write(schema, later).unwrap() }));
+            }
+        };
+        reylo_migrate::db_push_watch(o, false, &Default::default(), Some(2), &mut save).await
+    }).await;
+    if let Some(saver) = saver {
+        saver.await.unwrap();
+    }
+    assert_eq!(code, 0, "{}", p.peek());
     let out = p.output();
     assert_has!(&out, r"Watching \S*schema\.sql and \S*migrations \(pushes on save");
     assert_has!(&out, &format!(r"This database matches \S*schema\.sql and its migrations[\s\S]*\d\d:\d\d:\d\d[\s\S]*Pushing \S*schema\.sql to \S+\n  \+ alter table users {} bio", add_column(p.d)));
