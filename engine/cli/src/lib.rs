@@ -932,6 +932,10 @@ impl<P: reylo_engine::Program> reylo_engine::Program for CliProgram<P> {
         self.0.serve(request).await
     }
 
+    async fn serve_runs(&mut self, requests: &[serde_json::Value]) -> Option<Vec<serde_json::Value>> {
+        self.0.serve_runs(requests).await
+    }
+
     fn fingerprint(&self) -> String {
         self.0.fingerprint()
     }
