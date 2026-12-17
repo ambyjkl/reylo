@@ -187,9 +187,8 @@ function PageContent({ loaderData }: Pick<Route.ComponentProps<typeof loader>, '
         )
       }
       // An h4 (Usage's database under `.run()`) stays on the page but out of the table.
-      // A page with one heading or none has no table of contents: a column listing one entry tells the
-      // reader nothing.
-      toc={((toc) => (toc.length < 2 ? [] : toc))(files.flatMap((file) => file.toc).filter((item) => item.depth <= 3))}
+      // Intro omits the right TOC; any other page with fewer than two headings omits it too.
+      toc={main ? [] : ((toc) => (toc.length < 2 ? [] : toc))(files.flatMap((file) => file.toc).filter((item) => item.depth <= 3))}
       fold={FOLD[slug] ?? []}
       centered={CENTERED[slug]}
       pages={{ header: <ProductSwitcher active={productOf(url)} />, groups: visiblePageGroups(url), links: pageLinks, linksLabel: 'Links', current: url }}

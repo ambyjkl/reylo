@@ -45,6 +45,7 @@
 /docs/aurora-dsql
 /docs/cli
 /docs/clickhouse
+/docs/codegen
 /docs/compare
 /docs/configuration
 /docs/custom-lint-rules
@@ -59,6 +60,7 @@
 /docs/hyperdrive
 /docs/inference
 /docs/kubernetes
+/docs/linting
 /docs/lsp
 /docs/migrate
 /docs/migrate/cli

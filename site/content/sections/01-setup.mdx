@@ -2,7 +2,20 @@
 title: "Setup"
 ---
 
-Reylo imports each `.sql` file as a typed TypeScript module. It runs on TypeScript [content mappers](https://github.com/microsoft/typescript-go/pull/4712), introduced in [TypeScript 7.1](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-rc/), so types come straight from your [live database](/docs).
+Reylo imports `.sql` files as typed TypeScript modules via TypeScript 7.1 [content mappers](https://github.com/microsoft/typescript-go/pull/4712). Once set up, write plain SQL and import it directly:
+
+```ts twoslash tab="main.ts" dialect="postgres"
+import postgres from "postgres";
+import getUser from "./get_user.sql";
+
+const db = postgres(process.env.DATABASE_URL!);
+const user = await getUser.run(db, { id: 1 });
+//    ^?
+```
+
+```sql tab="get_user.sql" dialect="postgres"
+select id, name, email from users where id = :id::int
+```
 
 ## Setup
 
@@ -390,7 +403,7 @@ Reylo caches analyzed query types in `reylo/.cache/`, which carries its own `.gi
 
 ### Editor [#editors]
 
-Hover over a query to see its types and the associated SQL statement. If a filter or join has no [serving index](/docs/reylo/cli#reylo-lint), the hover notes it without failing the type check.
+Hover over a query to see its types and the associated SQL statement. If a filter or join has no [serving index](/docs/linting), the hover notes it without failing the type check.
 
 Go-to-definition on a row property jumps to that column in the `.sql` file. Find references on a SQL column shows its TypeScript reads.
 

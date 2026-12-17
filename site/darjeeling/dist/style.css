@@ -3082,9 +3082,21 @@ html:has(.dk-search[open]) {
   background: color-mix(in oklab, var(--dk-accent) 3.5%, transparent);
 }
 
+/* Obsidian callout frames matching code blocks — uniform 1px hairline, no left accent stripe. */
 #nd-docs-layout[data-dk-topbar] #nd-page .dk-callout {
-  border-inline-start: 3px solid var(--dk-accent);
-  background: color-mix(in oklab, var(--dk-accent) 4.5%, var(--color-fd-card));
+  border-radius: 0.625rem;
+  border-color: var(--color-fd-border);
+  background: var(--color-fd-card);
+}
+
+.dark #nd-docs-layout[data-dk-topbar] #nd-page .dk-callout {
+  background: #0f0f12;
+  border-color: hsl(0 0% 16%);
+}
+
+.dark #nd-docs-layout[data-dk-topbar] #nd-page .dk-callout-head {
+  background: #151519;
+  border-bottom-color: hsl(0 0% 16%);
 }
 
 /* ── Option B: Single-row minimal docs footer (`MinimalFooter`) ── */

@@ -56,7 +56,6 @@ const dialectItems: PageListEntry[] = [
 const engineItems: PageListEntry[] = [
   { title: 'Type Defs', href: '/docs/typedefs', badge: 'Preview' },
   { title: 'Protocol', href: '/docs/protocol', badge: 'Preview' },
-  { title: 'Custom lint rules', href: '/docs/custom-lint-rules' },
 ];
 
 const comparisonItems: PageListEntry[] = [
@@ -68,9 +67,16 @@ const reyloItems: PageList['groups'][number]['items'] = [
   { title: 'Intro', href: introUrl },
   { title: SHOW_RUST ? 'Usage with TypeScript' : 'Usage', href: '/docs/typescript' },
   ...(SHOW_RUST ? [{ title: 'Usage with Rust', href: '/docs/rust' }] : []),
-  { title: 'CLI', href: '/docs/reylo/cli' },
   { title: 'LSP', href: '/docs/lsp' },
+  { title: 'Linting', href: '/docs/linting' },
+  { title: 'Codegen', href: '/docs/codegen' },
+  { title: 'CLI', href: '/docs/reylo/cli' },
   { title: 'Configuration', href: '/docs/configuration', chip: '.reylo.yaml' },
+  {
+    title: 'Dialects',
+    href: '/docs/dialects',
+    items: dialectItems,
+  },
   {
     title: 'Deployment',
     href: '/docs/deployment',
@@ -86,11 +92,6 @@ const reyloItems: PageList['groups'][number]['items'] = [
       { title: 'Turso', href: '/docs/turso' },
       { title: 'Aurora DSQL', href: '/docs/aurora-dsql', badge: 'Preview' },
     ],
-  },
-  {
-    title: 'Dialects',
-    href: '/docs/dialects',
-    items: dialectItems,
   },
   {
     title: 'Engine',
@@ -118,11 +119,6 @@ const migrateItems: PageList['groups'][number]['items'] = [
   { title: 'CLI', href: '/docs/migrate/cli' },
   { title: 'Configuration', href: '/docs/configuration', chip: '.reylo.yaml' },
   {
-    title: 'Deployment',
-    href: '/docs/migrate/deployment',
-    items: migrateDeployItems,
-  },
-  {
     title: 'Dialects',
     href: '/docs/migrate/dialects',
     items: [
@@ -130,6 +126,11 @@ const migrateItems: PageList['groups'][number]['items'] = [
       { title: 'MySQL', href: '/docs/migrate/mysql' },
       { title: 'SQLite', href: '/docs/migrate/sqlite' },
     ],
+  },
+  {
+    title: 'Deployment',
+    href: '/docs/migrate/deployment',
+    items: migrateDeployItems,
   },
   {
     title: 'Comparisons',
