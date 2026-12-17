@@ -34,7 +34,7 @@ Each setup has a complete, working example project to copy, whose README's "How 
 4. Point Reylo at the development database with DATABASE_URL, or with direct_url in .reylo.yaml: https://reylo.dev/docs/typescript#database
 5. Set up the editor the project uses, or VS Code's settings when nothing in the project names an editor: https://reylo.dev/docs/typescript#editors
 6. Write a first query and run it with the project's own driver: https://reylo.dev/docs/typescript#usage and https://reylo.dev/docs/typescript#run
-   For more queries, from nested JSON to bulk inserts, see https://reylo.dev/docs/inference
+   For more queries, from nested JSON to bulk inserts, see https://reylo.dev/docs#inference
 7. Run the typecheck script. The query's types come from the database; an error in a .sql file shows at its line and column.
 8. Install Reylo's agent skill, which gives later sessions its rules for writing queries: npx skills add reylosql/reylo --skill reylo
 ```
@@ -386,9 +386,11 @@ createdb "$db" 2>/dev/null
 echo "postgres://localhost:5432/$db"
 ```
 
+Reylo caches analyzed query types in `reylo/.cache/`, which carries its own `.gitignore` so git skips it. See [offline builds](/docs/deployment#offline-builds) for how builds fall back to that cache.
+
 ### Editor [#editors]
 
-Hover over a query to see its types and the associated SQL statement. If a filter or join has no [serving index](/docs/cli#reylo-lint), the hover notes it without failing the type check.
+Hover over a query to see its types and the associated SQL statement. If a filter or join has no [serving index](/docs/reylo/cli#reylo-lint), the hover notes it without failing the type check.
 
 Go-to-definition on a row property jumps to that column in the `.sql` file. Find references on a SQL column shows its TypeScript reads.
 

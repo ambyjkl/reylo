@@ -1903,6 +1903,15 @@ html #nd-page .prose table {
   transition: color 120ms, background-color 120ms;
 }
 
+button.dk-pages-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .dk-pages-item:hover,
 .dk-pages-link:hover {
   color: var(--color-fd-foreground);

@@ -142,7 +142,7 @@ Pass a date or time in the same format. A `datetimeoffset` parameter takes its o
 
 ## Nullability
 
-Each column can be null unless Reylo can tell it never is ([Inference](/docs/inference#left-joins)). On SQL Server:
+Each column can be null unless Reylo can tell it never is ([Inference](/docs?example=left-joins#inference)). On SQL Server:
 
 - **The server's description.** Reylo starts from whether SQL Server describes each column as nullable. SQL Server marks most computed expressions nullable, such as `upper(name)`.
 - **Expressions over columns that are never null** are never null, such as `upper(u.name)` or `total * 2`. That holds with `ANSI_WARNINGS` on, as `mssql` sets it. An overflow then fails instead of giving `NULL`.

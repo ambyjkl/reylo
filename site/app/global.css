@@ -3143,6 +3143,19 @@ html .dk-shell-bp #nd-page .prose pre {
   background: rgb(251 196 14 / 0.13);
 }
 
+/* High-contrast warm amber ink on active sidebar filename chip in light mode; yellow by night. */
+.dk-shell-bp .dk-pages-item[aria-current='page'] > .dk-pages-chip {
+  color: hsl(38 92% 31%);
+  border-color: color-mix(in oklab, hsl(38 92% 31%) 35%, transparent);
+  background: color-mix(in oklab, var(--dk-accent) 14%, transparent);
+}
+
+.dark .dk-shell-bp .dk-pages-item[aria-current='page'] > .dk-pages-chip {
+  color: #fbc40e;
+  border-color: rgb(251 196 14 / 0.38);
+  background: rgb(251 196 14 / 0.11);
+}
+
 /* Warm yellow accent hover borders on Blueprint controls and overview link cards */
 .dk-shell-bp .dk-theme-btn:hover,
 .dk-shell-bp .dk-topbar-star:hover,

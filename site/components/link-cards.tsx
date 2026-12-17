@@ -1,5 +1,6 @@
 import { Link } from 'darjeeling/components';
 import type { ReactNode } from 'react';
+import { DIALECT_LOGOS } from './dialect-logos';
 import { HOSTS, type Logo } from './host-logos';
 
 const HOST_BY_KEY: Record<string, Logo | undefined> = {
@@ -9,6 +10,11 @@ const HOST_BY_KEY: Record<string, Logo | undefined> = {
   aws: HOSTS.find((h) => h.name === 'Amazon RDS and Aurora'),
   cloudflare: HOSTS.find((h) => h.name === 'Cloudflare D1'),
   turso: HOSTS.find((h) => h.name === 'Turso'),
+  postgres: DIALECT_LOGOS.Postgres,
+  mysql: DIALECT_LOGOS.MySQL,
+  sqlite: DIALECT_LOGOS.SQLite,
+  clickhouse: DIALECT_LOGOS.ClickHouse,
+  sqlserver: DIALECT_LOGOS['SQL Server'],
 };
 
 export type CardIconName =
@@ -19,12 +25,19 @@ export type CardIconName =
   | 'turso'
   | 'aws'
   | 'prisma'
+  | 'drizzle'
   | 'nextjs'
   | 'vercel'
   | 'render'
   | 'kubernetes'
   | 'railway'
-  | 'fly';
+  | 'fly'
+  | 'postgres'
+  | 'mysql'
+  | 'sqlite'
+  | 'clickhouse'
+  | 'sqlserver'
+  | 'tenant';
 
 function CardIcon({ name }: { name: CardIconName }) {
   const host = HOST_BY_KEY[name];
@@ -65,6 +78,26 @@ function CardIcon({ name }: { name: CardIconName }) {
         <svg viewBox="0 0 24 24" className="is-stroke">
           <path d="M12 3 4 18l8 3 8-3Z" />
           <path d="M12 3v18" />
+        </svg>
+      </span>
+    );
+  }
+  if (name === 'drizzle') {
+    return (
+      <span className="reylo-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" className="is-stroke">
+          <path d="M7 17 11 7M13 17l4-10" />
+        </svg>
+      </span>
+    );
+  }
+  if (name === 'tenant') {
+    return (
+      <span className="reylo-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" className="is-stroke">
+          <ellipse cx="12" cy="5.5" rx="7" ry="2.5" />
+          <path d="M5 5.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6" />
+          <path d="M5 11.5v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6" />
         </svg>
       </span>
     );

@@ -51,6 +51,7 @@
 /docs/d1
 /docs/database-per-tenant
 /docs/deployment
+/docs/dialects
 /docs/drizzle
 /docs/durable-objects
 /docs/faq

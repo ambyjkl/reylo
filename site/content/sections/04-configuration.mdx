@@ -133,9 +133,9 @@ DATABASE_URL="postgres://app:pa#ss@localhost:5432/app" # the dev database
 
 ## `allow_untyped_params`
 
-Whether a [parameter whose type cannot be inferred](/docs/inference#a-parameter-nothing-types) may stay `unknown`.
+Whether a [parameter whose type cannot be inferred](/docs/typescript#a-parameter-nothing-types) may stay `unknown`.
 
-By default it's an error that says to [cast it](/docs/inference#casts).
+By default it's an error that says to [cast it](/docs/typescript#casts).
 
 ```yaml title=".reylo.yaml"
 # the default is false
@@ -205,7 +205,7 @@ Leave wrappers like Drizzle, Knex, and Effect out of `js.drivers`. Reylo keeps t
 
 ## `js.codecs` [preview]
 
-The TypeScript type of a family of values, in what `.run()` returns and in its parameters. A family you leave out keeps [its default](/docs/inference#primitives):
+The TypeScript type of a family of values, in what `.run()` returns and in its parameters. A family you leave out keeps [its default](/docs/typescript#primitives):
 
 ```yaml title=".reylo.yaml"
 js:

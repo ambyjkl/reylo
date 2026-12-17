@@ -1,13 +1,47 @@
 ---
 title: CLI
-description: Commands for analyzing and linting queries, generating code, running ad-hoc SQL, and starting the local playground, plus the programmatic analyze API.
+description: Install the reylo CLI and run commands to analyze and lint queries, generate code, run ad-hoc SQL, and launch the local playground.
 ---
 
-Run these commands with `npx reylo`, or install the [`reylo` CLI](/docs/cli) globally. Each command reads the database your project names, as the type check does.
+Install the `reylo` CLI globally, or run `npx reylo` inside a JavaScript project:
+
+```bash tab="Homebrew"
+brew install reylosql/tap/reylo
+```
+
+```bash tab="npm"
+npm install --global reylo
+```
+
+```bash tab="curl"
+curl -fsSL https://reylo.dev/install.sh | sh
+```
+
+```powershell tab="PowerShell"
+irm https://reylo.dev/install.ps1 | iex
+```
+
+```bash tab="Scoop"
+scoop bucket add reylo https://github.com/reylosql/scoop-bucket
+scoop install reylo
+```
+
+```bash tab="Docker"
+docker run --rm -v "$PWD:/work" ghcr.io/reylosql/reylo migrate status
+```
+
+To pin a version, list it in `mise.toml` so every developer and CI job installs it with `mise install`:
+
+```toml title="mise.toml"
+[tools]
+reylo = "{{version}}"
+```
+
+The install scripts accept `REYLO_VERSION={{version}}`, and the Docker image takes a tag as `ghcr.io/reylosql/reylo:{{version}}`. Run `reylo --help` or `reylo <command> --help` for the full flag list.
 
 ## `reylo analyze`
 
-Prints what Reylo [infers](/docs/inference) for each statement. Given this query:
+Prints what Reylo [infers](/docs#inference) for each statement. Given this query:
 
 ```sql title="queries/get_user.sql"
 -- One user, by id.
@@ -428,11 +462,9 @@ On a SQLite file that isn't there, it refuses rather than make an empty database
 
 ## `reylo play`
 
-Serves the playground on this machine.
+Serves a local query editor that analyzes queries against your database at every keystroke without running them. Unlike builds, it never falls back to `reylo/.cache/` when the database is unreachable.
 
-Unlike builds, `reylo play` never falls back to cached statement types when the database is unreachable.
-
-The page is a query editor. It shows Reylo's analysis of the query against your database at every keystroke, without running it. Pass `--port` to change the default port 4983. Use `--no-open` to leave the browser closed for a script or an agent. Either reads the same analysis as JSON:
+Pass `--port` to change the default port 4983, or `--no-open` for scripts and agents reading its JSON API:
 
 ```text
 http://127.0.0.1:4983/?q=<sql>         the page, with a query in it
