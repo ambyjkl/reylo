@@ -1101,7 +1101,7 @@ fn prove(q: &Query, raw: Option<&MysqlDescribe>, views: &Views, host: &Host, dia
             None => pending = true,
         }
     }
-    // An aggregate under a plain GROUP BY: the argument's flag over the rows it aggregates.
+    // An aggregate whose every group holds a row: the argument's flag over the rows it aggregates.
     match grouped_flags(q, &definitions, host) {
         Some(found) => not_null.extend(found),
         None => pending = true,
@@ -1996,7 +1996,7 @@ fn window_flags(q: &Query, count: Option<usize>, views: &crate::mysql_nulls::Vie
         if let Ok(d) = host.describe(&probe.to_string())? {
             if Some(d.columns.len()) == count {
                 let tested = crate::mysql_nulls::tested(&probe, views);
-                // An argument that is an aggregate of a plain GROUP BY (`sum(max(x)) over ()`)
+                // An argument that is an aggregate whose every group holds a row (`sum(max(x)) over ()`)
                 // is as NULL as that aggregate's own argument.
                 let grouped = grouped_flags(&probe, views, host)?;
                 found.extend(follows.into_iter().filter(|&i| d.columns.get(i).is_some_and(|c| c.flags & 1 != 0) || tested.contains(&i) || grouped.contains(&i)));
@@ -2006,13 +2006,14 @@ fn window_flags(q: &Query, count: Option<usize>, views: &crate::mysql_nulls::Vie
     Some(found)
 }
 
-/// The positions of the columns that are an aggregate under a plain GROUP BY
-/// ([`crate::mysql_nulls::grouped_aggregate`]) and are never NULL: a JSON aggregate, and one that
-/// follows its argument where the statement that selects the arguments from the same FROM and
-/// WHERE flags that argument NOT NULL or the WHERE proves it. The server flags every such call
-/// nullable but the bit functions and `count`.
+/// The positions of the columns that are an aggregate ([`crate::mysql_nulls::grouped_aggregate`])
+/// whose every group holds a row ([`crate::mysql_nulls::input`]) and are never NULL: a JSON
+/// aggregate, one that follows an argument the HAVING holds a value of, and one that follows its
+/// argument where the statement that selects the arguments from the same FROM and WHERE flags that
+/// argument NOT NULL or the WHERE proves it. The server flags every such call nullable but the bit
+/// functions and `count`.
 fn grouped_flags(q: &Query, views: &crate::mysql_nulls::Views, host: &Host) -> Lazy<Vec<usize>> {
-    let Some((probe, follows, mut found)) = crate::mysql_nulls::grouped_probe(q) else { return Some(Vec::new()) };
+    let Some((probe, follows, mut found)) = crate::mysql_nulls::grouped_probe(q, views) else { return Some(Vec::new()) };
     if !follows.is_empty() {
         if let Ok(d) = host.describe(&probe.to_string())? {
             if d.columns.len() == follows.len() {
@@ -5849,6 +5850,23 @@ mod tests {
         assert!(nullable("select json_arrayagg(title) as titles from posts"));
         assert!(nullable("select json_arrayagg(title) as titles from posts group by user_id with rollup"));
         assert!(nullable("select json_arrayagg(title) over (rows between 1 following and 1 following) as titles from posts group by title"));
+        // Every group holds a row where the HAVING keeps only such groups, and over no FROM and
+        // no WHERE; a HAVING a group with no row passes keeps none.
+        for sql in [
+            "select json_arrayagg(title) as titles from posts having count(*) > 0",
+            "select json_arrayagg(title) as titles from posts having max(id) > 0 and sum(id) < 9",
+            "select json_arrayagg(1) as titles",
+        ] {
+            assert!(!nullable(sql), "{sql}");
+        }
+        for sql in [
+            "select json_arrayagg(title) as titles from posts having count(*) >= 0",
+            "select json_arrayagg(title) as titles from posts having count(*) = 0 or max(id) > 0",
+            "select json_arrayagg(title) as titles from posts group by user_id with rollup having count(*) > 0",
+            "select json_arrayagg(1) as titles where false",
+        ] {
+            assert!(nullable(sql), "{sql}");
+        }
     }
 
     #[test]
