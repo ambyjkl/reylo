@@ -11,6 +11,10 @@ import { previewInMarkdown } from '@/lib/preview-headings';
 import { expandErrors } from '@/lib/sql-errors';
 import { DATABASE_NAMES, DATABASES } from '@/lib/typedefs';
 
+/** Expand `<MigrateCompanionStrip />` into a plain Markdown companion pointer. */
+const expandMigrateStrip = (text: string): string =>
+  text.replace(/<MigrateCompanionStrip\s*\/>/g, 'Need schema migrations too? [Reylo Migrate](/docs/migrate) models your schema in `schema.sql`.');
+
 /** Expand `<InferenceExplorer />` into a concise Markdown summary of Reylo's SQL type inference rules. */
 function expandInferenceExplorer(text: string): string {
   if (!text.includes('<InferenceExplorer')) return text;
@@ -184,8 +188,8 @@ export async function markdownOf(slug: string): Promise<string> {
   const files = [path.resolve('content/docs', own), ...(PAGE_SECTIONS[own] ?? []).map((name) => path.resolve('content/sections', name))];
   // Expand Twoslash `^?` answers on the pre-expansion `builtContent` text first (while `blockId()`
   // matches Darjeeling's cache), then expand inference cards, error examples, comparison tables,
-  // `<InferenceExplorer />`, `<LinkCards>`, and TypeDefs cards.
-  const sources = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).map((text, i) => previewInMarkdown(expandTypeDefs(expandLinkCards(expandInferenceExplorer(expandAnchors(expandAsides(expandSteps(expandCompare(expandErrors(expandInferenceCards(expandTwoslashQueries(builtContent(text), path.relative(process.cwd(), files[i]!)))))))))))));
+  // `<InferenceExplorer />`, `<MigrateCompanionStrip />`, `<LinkCards>`, and TypeDefs cards.
+  const sources = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).map((text, i) => previewInMarkdown(expandTypeDefs(expandLinkCards(expandMigrateStrip(expandInferenceExplorer(expandAnchors(expandAsides(expandSteps(expandCompare(expandErrors(expandInferenceCards(expandTwoslashQueries(builtContent(text), path.relative(process.cwd(), files[i]!))))))))))))));
   const page = docsUrl(slug ? `/${slug}` : '/');
   // A preview page, whose title carries its pill on the page, says so in its title here.
   const entry = allPageItems().find((item) => item.href === page);

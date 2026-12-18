@@ -223,6 +223,8 @@ With no duplicate schema and no query-builder API to learn, your database stays 
 - 🧩 **Postgres, MySQL, SQLite, ClickHouse (preview), and SQL Server (preview)** — Neon, PlanetScale, Cloudflare D1, Turso, and more
 - 🔌 **Your own driver** — `pg`, postgres.js, `mysql2`, `better-sqlite3`, `@clickhouse/client`, `mssql`, and [more](https://reylo.dev/docs/typescript#run) in TypeScript
 
+Need schema migrations too? [Reylo Migrate](https://reylo.dev/docs/migrate) models your schema in `schema.sql`.
+
 ## Inference
 
 Reylo infers types, nullability, and cardinality directly from your SQL. Pick an example below to inspect its inferred types across dialects:
@@ -239,9 +241,3 @@ See [Usage](https://reylo.dev/docs/typescript#primitives) for the full SQL-to-Ty
 ## How it works
 
 Reylo prepares each query against your *live dev database* without running it and reads back the server's type metadata. On SQLite, it prepares the statement against your schema in its own copy of SQLite.
-
----
-
-> **Looking for a schema migration tool?.** Try Reylo Migrate. Model your schema in `schema.sql`, then generate migrations or write your own. Reylo also works alongside Prisma Migrate, Drizzle Kit, or plain SQL files.
-> 
-> [Read the Reylo Migrate docs](https://reylo.dev/docs/migrate)
