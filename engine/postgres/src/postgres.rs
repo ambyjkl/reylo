@@ -36,8 +36,9 @@ type TargetPlaces = Vec<Option<std::ops::Range<usize>>>;
 /// unsettled leave it.
 const MAX_PROBES: usize = 24;
 /// How many statements each query a statement writes (a SELECT, an arm or a branch of a set
-/// operation, a WITH query, a derived table, a subquery) may add to [`MAX_PROBES`]: its own probe,
-/// as an arm or an item another query reads, and the leaf probe of its expressions. The probes a
+/// operation, a WITH query, a derived table, a subquery), and each one its JSON is read through
+/// ([`Engine::shapes`]), may add to [`MAX_PROBES`]: its own probe, as an arm or an item another
+/// query reads, and the leaf probe of its expressions. The probes a
 /// statement needs grow with the queries it writes, a `UNION ALL` of fifteen WITH queries' rows
 /// some forty of them, so a fixed cap would leave a long statement's columns nullable where a
 /// short one of the same shape has them settled; this one keeps the work linear in the statement.
@@ -412,8 +413,8 @@ pub const RELATION_COLUMNS_QUERY: RelationQuery = RelationQuery::new(concat!(
 /// - `cast from`: a built-in type no user's type has the name of, but a user's cast function
 ///   targets, with its oid and the built-in types that function's source is the base type of: a
 ///   cast to it from any other built-in type is a built-in one.
-/// - `raise`, from a server before 18, whose cast of a JSON null to a number or a boolean raises
-///   an error where 18 answers NULL ([`JSONB_CASTS_RAISE`]).
+/// - `version`, the server version number, which sets the JSON constructors available, what a
+///   cast of JSON null does, and which object aggregates are built in.
 /// - `deterministic`, from a database that holds no nondeterministic collation ([`DETERMINISTIC_ONLY`]).
 /// - `path cast`, from a database where a user's implicit cast, of any method, converts some type
 ///   to `path`, with those types: a `+` over a path and a value of one of them can be `path +
@@ -582,16 +583,13 @@ pub const TRUST_QUERY: &str = "WITH RECURSIVE \
     WHERE t.oid OPERATOR(pg_catalog.<) '16384'::pg_catalog.oid AND t.typnamespace OPERATOR(pg_catalog.=) '11'::pg_catalog.oid \
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_cast c WHERE c.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND c.casttarget OPERATOR(pg_catalog.=) t.oid AND c.castmethod OPERATOR(pg_catalog.=) 'f'::pg_catalog.\"char\") \
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type u WHERE u.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND u.typname OPERATOR(pg_catalog.=) t.typname) \
-    UNION ALL SELECT 'raise', NULL, NULL, NULL, NULL \
-    WHERE pg_catalog.to_number(pg_catalog.current_setting('server_version_num'::pg_catalog.text), '999999'::pg_catalog.text) OPERATOR(pg_catalog.<) '180000'::pg_catalog.numeric \
+    UNION ALL SELECT 'version', pg_catalog.current_setting('server_version_num'::pg_catalog.text), NULL, NULL, NULL \
     UNION ALL SELECT 'deterministic', NULL, NULL, NULL, NULL \
     WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_collation c WHERE NOT c.collisdeterministic) \
     UNION ALL SELECT 'path cast', NULL, ARRAY(SELECT c.castsource::pg_catalog.int8 FROM pg_catalog.pg_cast c WHERE c.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid \
     AND c.casttarget OPERATOR(pg_catalog.=) '602'::pg_catalog.oid AND c.castcontext OPERATOR(pg_catalog.=) 'i'::pg_catalog.\"char\" ORDER BY 1), NULL, NULL \
     WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_cast c WHERE c.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid \
     AND c.casttarget OPERATOR(pg_catalog.=) '602'::pg_catalog.oid AND c.castcontext OPERATOR(pg_catalog.=) 'i'::pg_catalog.\"char\")";
-/// The tag of [`TRUST_QUERY`]'s row that says the server is one before PostgreSQL 18.
-const JSONB_CASTS_RAISE: &str = "raise";
 /// The tag of [`TRUST_QUERY`]'s row that says the database holds no nondeterministic collation.
 const DETERMINISTIC_ONLY: &str = "deterministic";
 /// The tag of [`TRUST_QUERY`]'s row of the types a user's implicit cast converts to `path`.
@@ -879,13 +877,14 @@ fn trust_of(rows: Result<&[Vec<Value>], &DbError>) -> Trust {
                             }
                         }
                     }
-                    Some(JSONB_CASTS_RAISE) => trust.jsonb_casts_raise = true,
                     Some(DETERMINISTIC_ONLY) => trust.deterministic_only = true,
                     Some(PATHS_CAST_FROM) => trust.paths_cast_from = row.get(2).and_then(Value::as_array).into_iter().flatten().filter_map(as_u32).collect(),
                     _ => {}
                 }
             }
-            trust.overloads = Some(crate::resolution::Shared(std::sync::Arc::new(crate::resolution::Overloads::read(rows, &mut trust.shadowed))));
+            let catalog = crate::resolution::Overloads::read(rows, &mut trust.shadowed);
+            trust.jsonb_casts_raise = catalog.server_version.is_some_and(|v| v < 180000);
+            trust.overloads = Some(crate::resolution::Shared(std::sync::Arc::new(catalog)));
         }
         Err(_) => trust.shadowed.extend(operators.iter().chain(functions).map(|n| n.to_string())),
     }
@@ -2142,8 +2141,8 @@ impl<'a> Engine<'a> {
     /// settles it ([`Shaped`]): the JSON its own constructors build, the fields of a whole row of no
     /// type the catalog has or of an array of rows, the JSON or the rows it reads straight from a
     /// WITH query or a derived table, and a WITH query's SEARCH or CYCLE column of rows. `None`
-    /// where the describe's type stands. A column is read with the edits of objects the statement
-    /// holds where it then keeps every type it has without them ([`jsonshape::holds_edit`]).
+    /// where the describe's type stands. Where the statement edits objects, the second reading
+    /// fills in what the first could not type ([`jsonshape::holds_edit`]).
     fn shaped_columns(&self, sql: &str, described: &[DescribedColumn], trust: &Trust, columns: &Columns, params: &[u32]) -> Lazy<(Vec<Option<Shaped>>, TargetPlaces)> {
         let first = self.read_columns(sql, described, trust, columns, params);
         if !jsonshape::holds_edit(sql) {
@@ -2153,12 +2152,15 @@ impl<'a> Engine<'a> {
         let edited = self.read_columns(sql, described, trust, columns, params);
         self.edited.set(false);
         let ((first, places), (edited, _)) = (first?, edited?);
-        // The second reading where it says more and keeps all the first says: elsewhere the column is
-        // exactly what it is without the edits.
-        let gains = |was: &Type, now: &Type| jsonshape::keeps(was, now) && !jsonshape::keeps(now, was);
         let shaped = described.iter().zip(first).zip(edited).map(|((col, was), now)| match (was, now) {
-            (Some(was), Some(now)) if gains(&was.ty, &now.ty) => Some(Shaped { nullable: was.nullable && now.nullable, ..now }),
-            (None, Some(now)) if gains(&Type::json(), &now.ty) => Some(Shaped { nullable: col.nullable && now.nullable, ..now }),
+            (Some(mut was), Some(now)) => {
+                if jsonshape::refine(&mut was.ty, &now.ty) {
+                    was.nullable &= now.nullable;
+                    was.unresolved = now.unresolved;
+                }
+                Some(was)
+            }
+            (None, Some(now)) if !jsonshape::untyped(&now.ty) => Some(Shaped { nullable: col.nullable && now.nullable, ..now }),
             (was, _) => was,
         });
         // The places are the first reading's, which the edits do not move.
@@ -2257,8 +2259,11 @@ impl<'a> Engine<'a> {
     fn shapes(&self, sql: &str, trust: &Trust, columns: &Columns, params: &[u32], depth: usize) -> Lazy<(jsonshape::Plan, Vec<Option<jsonshape::Outcome>>)> {
         let plan = jsonshape::plan(sql, Dialect::Postgres, trust, columns, self.edited.get());
         let mut pending = false;
-        // Every probe is described before the items any of them reads are followed, so those
-        // take what the probe budget leaves and never a probe the statement's own JSON needs.
+        // Each statement the JSON is read through is a query of its own, allowed what one is: a
+        // column's are never another's, nor those that settle the statement's other columns.
+        let limits = self.limits.get();
+        let queries = plan.statements().filter(|p| !self.probed.borrow().contains(&p.sql)).count();
+        self.limits.set(Limits { probes: limits.probes + QUERY_PROBES * queries, calls: limits.calls + QUERY_PROBE_CALLS * queries });
         let mut described = Vec::with_capacity(plan.probes.len());
         for (probe, &held) in plan.probes.iter().zip(&plan.held) {
             // A bare name read as an item's whole row may be a column of a FROM around it, which the narrow probe leaves out: such a probe is read over every FROM around it.
@@ -2321,7 +2326,8 @@ impl<'a> Engine<'a> {
     /// the shape of the item's constructor, resolved, or for a column the item reads the same way
     /// from an item of its own, that one's, `depth` levels down at most. Such a column is as
     /// nullable as the item's result and the joins of `sql` make it, which settling it already
-    /// says; `coalesce(c, '[]')` of one is its array and never NULL. A `*` over an item reads each of
+    /// says; `coalesce(c, '[]')` of one is its array and never NULL, as `coalesce(c, '{}')` is its object
+    /// of any keys. A `*` over an item reads each of
     /// the item's columns by the name the result gives it. Each target's reads go in the columns the
     /// target is ([`Engine::places`]). The item's column goes by the name its alias or the WITH
     /// clause gives it and is found by its place, so a name the item's result holds twice finds none.
@@ -2337,19 +2343,19 @@ impl<'a> Engine<'a> {
             return Some(none);
         }
         let spans = self.star_spans(sql, &reads, &places, trust)?;
-        // Each column read straight from an item: by its name there, and whether `coalesce(…, '[]')` defaults it.
-        // Each column read straight from an item, by its name there, whether `coalesce(…, '[]')`
-        // defaults it, and for one a `*` shows, the name its item goes by.
-        let mut wanted: Vec<(usize, usize, &str, bool, Option<&str>)> = Vec::new();
+        // Each column read straight from an item, by its name there, the empty value `coalesce(…,
+        // '[]')` or `coalesce(…, '{}')` defaults it to, and for one a `*` shows, the name its item
+        // goes by.
+        let mut wanted: Vec<(usize, usize, &str, Option<infer::Empty>, Option<&str>)> = Vec::new();
         for ((read, place), spans) in reads.iter().zip(&places).zip(&spans) {
             match (read, place) {
-                (infer::ItemRead::Column { item, column }, Some(place)) => wanted.push((place.start, *item, column.as_str(), false, None)),
-                (infer::ItemRead::Defaulted { item, column }, Some(place)) => wanted.push((place.start, *item, column.as_str(), true, None)),
+                (infer::ItemRead::Column { item, column }, Some(place)) => wanted.push((place.start, *item, column.as_str(), None, None)),
+                (infer::ItemRead::Defaulted { item, column, to }, Some(place)) => wanted.push((place.start, *item, column.as_str(), Some(*to), None)),
                 // A `*` reads each of an item's columns by the name the result gives it.
                 (infer::ItemRead::Star { items: Some(items) }, _) => {
                     for ((name, _), (item, span)) in items.iter().zip(spans) {
                         let infer::Item::Query(item) = item else { continue };
-                        wanted.extend(span.clone().into_iter().flatten().map(|at| (at, *item, described[at].name.as_str(), false, name.as_deref())));
+                        wanted.extend(span.clone().into_iter().flatten().map(|at| (at, *item, described[at].name.as_str(), None, name.as_deref())));
                     }
                 }
                 _ => {}
@@ -2377,9 +2383,12 @@ impl<'a> Engine<'a> {
                     }
                 }
                 Some(found) => {
+                    // An empty default keeps what the item builds only where it is one of that
+                    // kind: `'[]'` an array, `'{}'` an object of any keys.
                     out[at] = found.and_then(|b| match defaulted {
-                        false => Some(b),
-                        true => jsonshape::is_list(&b.ty).then_some(jsonshape::Built { non_null: true, ..b }),
+                        None => Some(b),
+                        Some(infer::Empty::Array) => jsonshape::is_list(&b.ty).then_some(jsonshape::Built { non_null: true, ..b }),
+                        Some(infer::Empty::Object) => jsonshape::is_record(&b.ty).then_some(jsonshape::Built { non_null: true, ..b }),
                     })
                 }
                 None => pending = true,
@@ -7189,6 +7198,22 @@ mod tests {
         assert!(!std::ptr::eq(read, fresh) && fresh.shadowed == read.shadowed);
     }
 
+    fn version_row(version: u32) -> Vec<Value> {
+        vec![json!("version"), json!(version.to_string()), Value::Null, Value::Null, Value::Null]
+    }
+
+    #[test]
+    fn a_strict_object_aggregate_needs_a_server_that_has_it() {
+        let before = trust_of(Ok(&[version_row(150000), vec![json!("opaque f"), json!("jsonb_object_agg_strict"), Value::Null, json!(2), json!(0)]]));
+        let since = trust_of(Ok(&[version_row(160000)]));
+        for name in ["json_object_agg_strict", "jsonb_object_agg_strict"] {
+            assert!(!before.builtin(name) && !before.aggregates(name, 2));
+            assert!(since.builtin(name) && since.aggregates(name, 2));
+        }
+        assert!(before.builtin("jsonb_agg") && !before.sql_json_aggregates());
+        assert!(!since.aggregates("jsonb_object_agg", 1) && since.aggregates("jsonb_object_agg", 2));
+    }
+
     #[test]
     fn the_trust_query_says_whether_the_server_casts_a_jsonb_null() {
         let read = |rows: Result<Vec<Vec<Value>>, DbError>| {
@@ -7206,13 +7231,12 @@ mod tests {
         };
         let row = |tag: &str, name: Value| vec![json!(tag), name, Value::Null, Value::Null, Value::Null];
         let shadow = vec![json!("opaque f"), json!("lower"), Value::Null, json!(1), json!(8)];
-        // A server before 18 answers with one row more: its cast of a JSON null raises an error,
-        // where 18 returns an SQL NULL.
-        let before = read(Ok(vec![shadow.clone(), row("cast", json!("int4")), row("raise", Value::Null)]));
+        // Before 18 a cast of a JSON null raises an error where 18 returns an SQL NULL.
+        let before = read(Ok(vec![shadow.clone(), row("cast", json!("int4")), version_row(170000)]));
         assert!(before.jsonb_casts_raise);
         assert!(before.shadowed.contains("lower") && before.cast_targets.as_ref().unwrap().contains("int4"));
-        assert!(!before.shadowed.contains("raise") && !before.cast_targets.as_ref().unwrap().contains("raise"));
-        let later = read(Ok(vec![shadow, row("cast", json!("int4"))]));
+        assert!(!before.shadowed.contains("version") && !before.cast_targets.as_ref().unwrap().contains("version"));
+        let later = read(Ok(vec![shadow, row("cast", json!("int4")), version_row(180000)]));
         assert!(!later.jsonb_casts_raise && later.overloads.is_some());
         // A database that holds no nondeterministic collation says so with one row.
         assert!(!later.deterministic_only && read(Ok(vec![row("deterministic", Value::Null)])).deterministic_only);
