@@ -11,6 +11,10 @@ import { previewInMarkdown } from '@/lib/preview-headings';
 import { expandErrors } from '@/lib/sql-errors';
 import { DATABASE_NAMES, DATABASES } from '@/lib/typedefs';
 
+/** Expand `<MigrateCompanionStrip />` into a plain Markdown companion pointer. */
+const expandMigrateStrip = (text: string): string =>
+  text.replace(/<MigrateCompanionStrip\s*\/>/g, 'Need schema migrations too? [Reylo Migrate](/docs/migrate) models your schema in `schema.sql`.');
+
 /** Expand `<InferenceExplorer />` into a concise Markdown summary of Reylo's SQL type inference rules. */
 function expandInferenceExplorer(text: string): string {
   if (!text.includes('<InferenceExplorer')) return text;
@@ -102,7 +106,7 @@ export async function markdownOf(slug: string): Promise<string> {
   const files = [path.resolve('content/docs', own), ...(PAGE_SECTIONS[own] ?? []).map((name) => path.resolve('content/sections', name))];
   // Each inference card with the types the page shows for it (lib/inference-card-markdown.ts), and each
   // error example with its errors (lib/sql-errors.ts), and the comparison's marks as a table (lib/compare.ts).
-  const sources = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).map((text) => previewInMarkdown(expandTypeDefs(expandLinkCards(expandInferenceExplorer(expandAnchors(expandAsides(expandSteps(expandCompare(expandErrors(expandInferenceCards(builtContent(text))))))))))));
+  const sources = (await Promise.all(files.map((file) => readFile(file, 'utf8')))).map((text) => previewInMarkdown(expandTypeDefs(expandLinkCards(expandMigrateStrip(expandInferenceExplorer(expandAnchors(expandAsides(expandSteps(expandCompare(expandErrors(expandInferenceCards(builtContent(text)))))))))))));
   const page = docsUrl(slug ? `/${slug}` : '/');
   // A preview page, whose title carries its pill on the page, says so in its title here.
   const entry = allPageItems().find((item) => item.href === page);
