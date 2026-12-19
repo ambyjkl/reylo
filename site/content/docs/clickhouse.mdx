@@ -232,7 +232,7 @@ Settings on a shared user profile apply to both connections too. At runtime, `.r
 
 Reylo infers how many rows a query returns from its aggregates and `LIMIT`:
 
-- **An aggregate without `GROUP BY`** returns exactly one row. ClickHouse can fold an aggregate away inside `if`, a `CASE` branch or later `WHEN`, or an `AND`, where a parameter, a subquery's answer or a value the server computes, such as `now()`, can settle it. When a query's only aggregates sit there, Reylo types it as an array instead of one row. Aggregates in an `if`'s condition, a `CASE`'s first `WHEN`, or outside those expressions still return one row.
+- **An aggregate without `GROUP BY`** returns exactly one row. ClickHouse can fold an aggregate away inside `if`, a `CASE` branch or later `WHEN`, or an `AND`, where a parameter, a subquery's answer or a value the server computes, such as `now()`, can settle it. When a query's only aggregates sit there, Reylo types it as an array if ClickHouse can analyze every branch. If an untaken branch fails analysis, ClickHouse keeps only the taken branch, so Reylo types the [branch its type check takes](#types-and-queries). Aggregates in an `if`'s condition, a `CASE`'s first `WHEN`, or outside those expressions still return one row.
 - **A literal `LIMIT 1`** returns at most one row (`Row | null`).
 - **Everything else** returns an array (`Row[]`). ClickHouse does not enforce primary-key uniqueness, so add `LIMIT 1` for single-row lookups.
 
@@ -514,6 +514,7 @@ These column types and statement forms require an explicit projection or your ra
 | Empty tuples returned by `tuple()` | Omit them from the `SELECT` list |
 | Unnamed expression columns beside other columns, like `count()` | Add an alias: `count() AS orders` |
 | Columns whose type changes from a scalar subquery over a table function (`merge()`, `remote()`, `cluster()`, `s3()`, or `url()`), or a type argument set by a scalar subquery (such as a `toDecimal64` scale) | Cast the column explicitly, such as `CAST(… AS Decimal(18, 4))` |
+| An `if` or `CASE` settled by a parameter, subquery or `now()` when another branch fails analysis (a `CAST` that fails or a multi-row scalar subquery): ClickHouse keeps only the branch it takes, so Reylo types the branch its type check takes, and other values, rows or times can change column types, nullability or row counts | Write every branch so ClickHouse can analyze it |
 | `WITH TOTALS` and the `extremes` setting | Use `WITH ROLLUP` or a second query |
 | Statements setting `additional_table_filters` in a `SETTINGS` clause | Set `additional_table_filters` on the user's profile instead |
 | Statements outside `SELECT`, `INSERT`, `DELETE` and `UPDATE` (such as `CREATE TABLE` or `SHOW TABLES`) | Run them directly on your client |
