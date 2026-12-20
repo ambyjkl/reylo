@@ -52,15 +52,19 @@
   --color-fd-success: hsl(150, 40%, 32%);
   --color-fd-error: hsl(2, 60%, 45%);
 
-  /* Architectural drafting-plate surfaces and 6px corner-bracket tones. */
-  --reylo-plate: hsl(0 0% 97%);
-  --reylo-plate-bar: hsl(0 0% 94.5%);
+  /* Architectural drafting-plate surfaces and 6px corner-bracket tones (shared with Darjeeling). */
+  --dk-plate: hsl(0 0% 97%);
+  --dk-plate-bar: hsl(0 0% 94.5%);
+  --dk-tick: var(--color-fd-muted-foreground);
+  --dk-tick-hover: hsl(39 94% 40%);
+  --reylo-plate: var(--dk-plate);
+  --reylo-plate-bar: var(--dk-plate-bar);
   --reylo-plate-sub: hsl(0 0% 95.5%);
   --reylo-tab-on-bg: var(--dk-switch-on);
   --reylo-tab-on-border: color-mix(in oklab, var(--dk-accent) 44%, var(--color-fd-border));
   --reylo-tab-on-fg: var(--color-fd-primary);
-  --reylo-tick: var(--color-fd-muted-foreground);
-  --reylo-tick-hover: hsl(39 94% 40%);
+  --reylo-tick: var(--dk-tick);
+  --reylo-tick-hover: var(--dk-tick-hover);
 }
 
 .dark {
@@ -89,14 +93,18 @@
   --color-fd-success: hsl(150, 40%, 60%);
   --color-fd-error: hsl(2, 70%, 68%);
 
-  --reylo-plate: #09090c;
-  --reylo-plate-bar: #111115;
+  --dk-plate: #09090c;
+  --dk-plate-bar: #111115;
+  --dk-tick: var(--color-fd-muted-foreground);
+  --dk-tick-hover: var(--dk-accent);
+  --reylo-plate: var(--dk-plate);
+  --reylo-plate-bar: var(--dk-plate-bar);
   --reylo-plate-sub: #0d0d11;
   --reylo-tab-on-bg: var(--dk-switch-on);
   --reylo-tab-on-border: color-mix(in oklab, var(--dk-accent) 32%, var(--color-fd-border));
   --reylo-tab-on-fg: var(--color-fd-primary);
-  --reylo-tick: var(--color-fd-muted-foreground);
-  --reylo-tick-hover: var(--dk-accent);
+  --reylo-tick: var(--dk-tick);
+  --reylo-tick-hover: var(--dk-tick-hover);
 }
 
 /* The What and Where tables in How it works (inside `<Details>`) keep a first column of 10rem, so
@@ -3435,348 +3443,42 @@ html:not(.dark) pre code span[style*='--shiki-light:#E36209'] {
   --shiki-light: #b34700 !important;
 }
 
-/* ── Darjeeling Architectural Drafting Frame ──
-   Overrides shared Darjeeling primitives until the drafting frame lands upstream in Darjeeling:
-   - Non-clickable plates (`figure.shiki`, `.dk-code-tabs`) carry steady neutral 6px corner brackets
-     that stay neutral on hover.
-   - Clickable cards (`.dk-link-card`, `.dk-pager a`) carry crisp 0px hairlines, a top luminous
-     hover seam, and hover-illuminated accent corner brackets.
-   - Popovers, autocompletes, and Twoslash cards use clean neutral 0px hairlines. */
+/* ── Reylo-specific drafting-frame integration over Darjeeling's default ── */
 
-/* Standalone fenced code blocks (exclude blocks nested inside tabs, inference/compare cards, popovers, or /play) */
-#nd-page:not(.play) figure.shiki:not(.dk-code-tabs figure.shiki, .reylo-inference-card figure.shiki, .reylo-compare-card figure.shiki, .fd-twoslash-popover figure.shiki, .twoslash-query-line figure.shiki) {
-  position: relative;
-  border-radius: 0;
-  border-color: var(--color-fd-border);
-  background: var(--reylo-plate);
-  box-shadow: none;
-  overflow: visible;
-}
-
-#nd-page:not(.play) figure.shiki:not(.dk-code-tabs figure.shiki, .reylo-inference-card figure.shiki, .reylo-compare-card figure.shiki, .fd-twoslash-popover figure.shiki, .twoslash-query-line figure.shiki) > div:first-child:not([role='region']) {
-  background: var(--reylo-plate-bar);
-  border-radius: 0;
-}
-
-#nd-page:not(.play) figure.shiki:not(.dk-code-tabs figure.shiki, .reylo-inference-card figure.shiki, .reylo-compare-card figure.shiki, .fd-twoslash-popover figure.shiki, .twoslash-query-line figure.shiki)::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  pointer-events: none;
-  z-index: 3;
-  color: var(--reylo-tick);
-  opacity: 0.72;
-  background:
-    linear-gradient(currentColor, currentColor) 0 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 1.5px 6px no-repeat;
-}
-
-/* Code tab groups: one outer 0px corner-bracketed plate; inner figures stay flat with zero duplicate ticks */
-#nd-page .dk-code-tabs {
-  position: relative;
-  border-radius: 0;
-  border-color: var(--color-fd-border);
-  background: var(--reylo-plate);
-  overflow: visible;
-}
-
-#nd-page .dk-code-tabs::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  pointer-events: none;
-  z-index: 3;
-  color: var(--reylo-tick);
-  opacity: 0.72;
-  background:
-    linear-gradient(currentColor, currentColor) 0 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 1.5px 6px no-repeat;
-}
-
-#nd-page .dk-code-tabs > [role='tablist'] {
-  background: var(--reylo-plate-bar);
-  border-radius: 0;
-  gap: 2px;
-  padding-block: 4px;
-}
-
-#nd-page .dk-code-tabs > [role='tablist'] > [role='tab'] {
-  border-radius: 0;
-}
-
-#nd-page .dk-code-tabs > [role='tablist'] > [role='tab'][data-state='active'] {
-  background: var(--reylo-tab-on-bg);
-  color: var(--reylo-tab-on-fg);
-}
-
-/* Selected tabs use the light yellow fill + yellow text treatment (no yellow bottom underline). */
-#nd-page [role='tab'][data-state='active'] > div.absolute.bottom-0 {
+/* Nested figures inside Reylo's own framed widgets and /play stay flat without duplicate ticks. */
+#nd-page.play figure.shiki::before,
+#nd-page .reylo-inference-card figure.shiki::before,
+#nd-page .reylo-compare-card figure.shiki::before {
   display: none;
 }
 
-#nd-page [role='tablist']:not(.dk-variant-switch [role='tablist']) > [role='tab'][data-state='active'] {
-  background: var(--reylo-tab-on-bg);
-  color: var(--reylo-tab-on-fg);
+#nd-page .reylo-inference-card figure.shiki,
+#nd-page .reylo-compare-card figure.shiki {
   border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
+/* Reylo-only code-tab scroll chevron fade and completion/demo frames. */
 #nd-page .dk-code-tabs:has(> [role='tablist']:not(:has(.dk-variant-switch)))::after {
   border-start-end-radius: 0;
   background: linear-gradient(to right, transparent, var(--reylo-plate-bar) 65%);
 }
 
-#nd-page .dk-code-tabs figure.shiki,
 #nd-page .dk-code-tabs .reylo-completion:last-child > figure.shiki {
   border-radius: 0;
   background: var(--reylo-plate);
   box-shadow: none;
 }
 
-#nd-page .dk-code-copy {
-  border-radius: 0;
-}
-
-/* Twoslash popovers, pinned ^? cards, completion lists, and Rust completion lists: clean neutral 0px hairlines */
-.fd-twoslash-popover,
-.twoslash-popup-container,
-.twoslash-completion-list,
 #nd-page .reylo-completion-list {
   border-radius: 0;
   border-color: var(--color-fd-border);
 }
 
-.twoslash-popup-arrow {
-  border-color: var(--color-fd-border);
-}
-
-/* VariantSwitch segmented control inside docs: sharp 0px corners */
-#nd-page .dk-variant-switch [role='tablist'],
-#nd-page .dk-variant-switch [role='tab'] {
-  border-radius: 0;
-}
-
-/* Sidebar product switcher: 0px frame with bare glowing mark (matching Beat 01) */
-.dk-switcher-trigger,
-.dk-switcher-menu,
-.dk-switcher-option {
-  border-radius: 0;
-}
-
-.dk-switcher-trigger {
-  background: var(--color-fd-background);
-}
-
-.dk-switcher-tile {
-  width: 1.375rem;
-  height: 1.375rem;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: hsl(38 86% 34%);
-}
-
-.dark .dk-switcher-tile {
-  border: 0;
-  background: transparent;
-  color: #fbc40e;
-  filter: drop-shadow(0 0 6px rgb(255 200 31 / 0.45));
-}
-
-/* Sidebar search well, keycaps, and search dialog: 0px recessed plate */
-.dk-search-field {
-  border-radius: 0;
-  background: var(--reylo-plate);
-}
-
-.dk-search-field kbd > span {
-  border-radius: 0;
-}
-
-.dk-search,
-.dk-search-row {
-  border-radius: 0;
-}
-
-/* Sidebar nav items: 0px edges with a 2px left yellow active bar */
-.dk-pages-item,
-.dk-pages-link {
-  border-radius: 0;
-  border-inline-start: 2px solid transparent;
-}
-
-.dk-shell-bp .dk-pages-item[aria-current='page'] {
-  border-inline-start-color: var(--dk-accent);
-  background: color-mix(in oklab, var(--dk-accent) 11%, transparent);
-}
-
-.dark .dk-shell-bp .dk-pages-item[aria-current='page'] {
-  border-inline-start-color: var(--dk-accent);
-  background: rgb(251 196 14 / 0.11);
-}
-
-.dk-pages-chip {
-  border-radius: 0;
-}
-
-/* Clickable LinkCards: 0px hairline, bare marks, top luminous seam & hover-illuminated yellow corner brackets */
-.dk-link-card {
-  position: relative;
-  border-radius: 0;
-  background: var(--color-fd-background);
-  transition: border-color 140ms, background-color 140ms;
-}
-
-.dk-link-card::before {
-  content: '';
-  position: absolute;
-  top: -1px;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--dk-accent), transparent);
-  opacity: 0;
-  transition: opacity 160ms;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.dk-link-card::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  pointer-events: none;
-  z-index: 3;
-  color: var(--reylo-tick-hover);
-  opacity: 0;
-  transition: opacity 160ms;
-  background:
-    linear-gradient(currentColor, currentColor) 0 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 1.5px 6px no-repeat;
-}
-
-.dk-link-card:hover,
-.dk-shell-bp .dk-link-card:hover {
-  border-color: var(--color-fd-border);
-  background: var(--reylo-plate);
-  box-shadow: none;
-}
-
-.dk-link-card:hover::before,
-.dk-link-card:hover::after {
-  opacity: 1;
-}
-
-.dk-link-card-icon {
-  width: 1.125rem;
-  height: 1.125rem;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--color-fd-muted-foreground);
-  transition: color 140ms;
-}
-
-.dk-link-card-icon svg {
-  width: 1rem;
-  height: 1rem;
-}
-
-.dk-link-card:hover .dk-link-card-icon {
-  color: hsl(38 86% 34%);
-}
-
-.dark .dk-link-card:hover .dk-link-card-icon {
-  color: #fbc40e;
-}
-
-/* Clickable compact Pager: 0px hairline, top luminous seam & hover-illuminated yellow corner brackets */
-#nd-page .dk-pager a {
-  position: relative;
-  border-radius: 0;
-  background: transparent;
-}
-
-#nd-page .dk-pager a::before {
-  content: '';
-  position: absolute;
-  top: -1px;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--dk-accent), transparent);
-  opacity: 0;
-  transition: opacity 160ms;
-  pointer-events: none;
-  z-index: 2;
-}
-
-#nd-page .dk-pager a::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  pointer-events: none;
-  z-index: 3;
-  color: var(--reylo-tick-hover);
-  opacity: 0;
-  transition: opacity 160ms;
-  background:
-    linear-gradient(currentColor, currentColor) 0 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 0 / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 0 100% / 1.5px 6px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 6px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 100% 100% / 1.5px 6px no-repeat;
-}
-
-#nd-page .dk-pager a:hover {
-  border-color: var(--color-fd-border);
-  background: var(--reylo-plate);
-}
-
-#nd-page .dk-pager a:hover::before,
-#nd-page .dk-pager a:hover::after {
-  opacity: 1;
-}
-
-/* Docs tables, screenshots, footer GitHub split button, agent CTA, accordions: sharp 0px geometry */
-#nd-docs-layout[data-dk-topbar] #nd-page .prose table,
-#nd-page .dk-shot,
 #nd-page .hero-demo,
-#nd-page .lsp-demo,
-.dk-gh-split,
-#nd-page .dk-agent-copy,
-#nd-page .dk-accordions [data-dk-accordion-panel] > div,
-.dk-sidebar-toggle,
-.dk-sidebar-reopen {
+#nd-page .lsp-demo {
   border-radius: 0;
-}
-
-#nd-docs-layout[data-dk-topbar] #nd-page .prose table {
-  background: var(--reylo-plate);
-}
-
-#nd-docs-layout[data-dk-topbar] #nd-page .prose table th {
-  background: var(--reylo-plate-bar);
 }
 
 /* Terminal icon vertical alignment inside .ml-bar (>_ strokes sit low against ~/app; lift 1.125px). */
