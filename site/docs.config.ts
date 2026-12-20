@@ -56,6 +56,10 @@ export default defineSite({
         title: 'Go to definition',
         description: 'Jump from a TypeScript query row property to its column in the .sql file, and find references back from SQL.',
       },
+      '/docs/typescript#structured-parameters': {
+        title: 'Structured parameters',
+        description: 'Pass typed arrays or objects with ::rows(...) and ::row(...) for bulk inserts with per-row database defaults.',
+      },
       '/docs/turso#turso-engine': {
         title: 'Turso engine',
         description: "Run typed SQLite queries in-process on Turso's database engine (@tursodatabase/database) with Reylo.",

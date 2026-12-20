@@ -1506,7 +1506,7 @@ where id in (
 
 ## Bulk inserts
 
-Pass the rows as one [JSON parameter](#typed-json). The schema in its cast types them, and Reylo checks every row before the statement runs:
+Use [structured parameters](/docs/typescript#structured-parameters) for shorter bulk inserts on Postgres, MySQL, and SQLite. For JSON Schema validation or SQL Server, pass the rows as one [JSON parameter](#typed-json):
 
 <InferenceCard>
 

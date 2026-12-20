@@ -135,3 +135,109 @@ update users set email = :email where id = :id and email <> :email
 ```
 
 A repeated parameter accepts `null` only when every use accepts `null`. Tighter limits win within the same kind, such as `varchar(20)` beside `text` or `int` beside `bigint`. Uses of different kinds, differing casts, or incompatible limits error and name the fix. On Postgres, a test like `:min is null` still needs a cast at each use.
+
+### Structured parameters [#structured-parameters]
+
+Cast a parameter to `::rows(…)` for an array of objects, or `::row(…)` for one object. Put it right after `insert into <table>`, and Reylo generates the column list from the descriptor:
+
+```ts twoslash tab="main.ts (Postgres)" dialect="postgres"
+import addUsers from "./add_users.sql";
+
+const created = await addUsers.run(db, {
+  users: [
+    { name: "Ada", email: "ada@example.com", role: "admin" },
+    { name: "Grace" }, // role takes its database default; email stores NULL
+    { name: "Linus", email: null }, // explicit null stores NULL
+  ],
+});
+```
+
+```ts twoslash tab="main.ts (MySQL)" dialect="mysql"
+import addUsers from "./add_users.sql";
+
+// every row passes the same keys; omitting role uses its database default
+await addUsers.run(db, {
+  users: [
+    { name: "Ada", email: "ada@example.com" },
+    { name: "Linus", email: null }, // explicit null stores NULL
+  ],
+});
+```
+
+```ts twoslash tab="main.ts (SQLite)" dialect="sqlite"
+import addUsers from "./add_users.sql";
+
+const created = await addUsers.run(db, {
+  users: [
+    { name: "Ada", email: "ada@example.com", role: "admin" },
+    { name: "Grace" }, // role takes its database default; email stores NULL
+    { name: "Linus", email: null }, // explicit null stores NULL
+  ],
+});
+```
+
+```sql tab="add_users.sql (Postgres)" file="add_users.sql" dialect="postgres"
+insert into users :users::rows(name text not null, email text, role? user_role not null)
+returning id, name, email, role
+```
+
+```sql tab="add_users.sql (MySQL)" file="add_users.sql" dialect="mysql"
+insert into users :users::rows(name text not null, email varchar(255), role? enum('admin', 'member') not null)
+```
+
+```sql tab="add_users.sql (SQLite)" file="add_users.sql" dialect="sqlite"
+insert into users :users::rows(name text not null, email text, role? text not null)
+returning id, name, email, role
+```
+
+Each member writes `name[?] type [not null]`, and can carry a JSON Schema cast like `jsonb('…')`:
+
+| Column syntax | TypeScript type | Behavior |
+| --- | --- | --- |
+| `name text not null` | `string` | Required and non-null |
+| `email text` | `string \| null` (optional) | Omitting uses the column default on insert (or `NULL`); passing `null` stores `NULL` |
+| `role? user_role not null` | `"admin" \| "member"` (optional) | Omitting uses the column default; explicit `null` is rejected |
+
+In an insert, Reylo checks every member against the target table. Type mismatches, generated columns, and missing required columns fail the check. Adding `?` requires a column default. For a single object, cast to `::row(…)` instead:
+
+```ts twoslash tab="main.ts" dialect="postgres"
+import registerUser from "./register_user.sql";
+
+const created = await registerUser.run(db, {
+  user: { name: "Ada", email: "ada@example.com" },
+});
+```
+
+```sql tab="register_user.sql" file="register_user.sql" dialect="postgres"
+insert into users :user::row(name text not null, email text, role? user_role not null)
+returning id, name, email, role
+```
+
+Structured parameters also work anywhere a table goes, such as `from` or `join`. Reference them by an alias or parameter name; `?` is allowed only in inserts:
+
+```ts twoslash tab="main.ts" dialect="postgres"
+import updateUserEmails from "./update_user_emails.sql";
+
+const updated = await updateUserEmails.run(db, {
+  updates: [
+    { id: 1, email: "ada@example.com" },
+    { id: 2, email: null },
+  ],
+});
+```
+
+```sql tab="update_user_emails.sql" file="update_user_emails.sql" dialect="postgres"
+update users u
+set email = v.email
+from :updates::rows(id int not null, email text) as v
+where u.id = v.id
+returning u.id, u.email
+```
+
+Support and per-row defaults vary by database:
+
+| Database | Support |
+| --- | --- |
+| Postgres, SQLite | Supported; one static statement handles rows omitting different keys, applying database defaults checked for freshness |
+| MySQL | Supported; every row in one insert batch must pass the same keys, or `.run()` throws `ParameterError` |
+| SQL Server, ClickHouse | Refused at type check; use [JSON Schema bulk inserts](/docs?example=bulk-inserts#inference) on SQL Server instead |
