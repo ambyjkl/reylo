@@ -436,6 +436,35 @@
     0 0 28px rgb(255 184 0 / 0.24);
 }
 
+/* Prominent TypeScript | Rust section switcher centered above Beat 02's H2. */
+.rh-beat-lang {
+  margin-bottom: 1.5rem;
+}
+
+.rh-beat-lang .dk-variant-switch [role='tablist'] {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 0.5625rem;
+  background: var(--color-fd-secondary);
+}
+
+.rh-beat-lang .dk-variant-switch [role='tab'] {
+  /* +0.5px top / -0.5px bottom centres Geist Mono labels cleanly inside the pill. */
+  padding: 6px 14px 5px;
+  border-radius: 0.375rem;
+  font: 500 0.8125rem/1rem var(--font-code);
+}
+
+.dark .rh-beat-lang .dk-variant-switch [role='tablist'] {
+  background: hsl(0 0% 8%);
+}
+
+.dark .rh-beat-lang .dk-variant-switch [role='tab'][data-state='active'],
+.dark .rh-beat-lang .dk-variant-switch:not(:has([role='tab'][data-state='active'])) [role='tab']:first-child {
+  color: #ffd43b;
+  background: hsl(0 0% 15.5%);
+}
+
 .rh-beat-head {
   max-width: 44rem;
   text-align: center;
@@ -610,7 +639,8 @@
   opacity: 1;
 }
 
-.rh-ov-card:focus-visible {
+.rh-ov-card:focus-visible,
+.rh-ov-card:has(.rh-ov-stretched:focus-visible) {
   outline: 2px solid var(--dk-accent);
   outline-offset: -2px;
 }
@@ -625,6 +655,13 @@
   justify-content: space-between;
   gap: 0.75rem;
   padding: 1.875rem 2rem 0;
+}
+
+.rh-ov-lang {
+  position: relative;
+  z-index: 2;
+  margin-left: auto;
+  flex: none;
 }
 
 .rh-ov-title {
@@ -776,6 +813,14 @@
   gap: 0.4375rem;
   font: 500 0.84375rem/1.25rem var(--font-text);
   color: hsl(0 0% 8%);
+  text-decoration: none;
+}
+
+.rh-ov-stretched::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
 }
 
 .dark .rh-ov-cta {
@@ -864,6 +909,153 @@
   width: 86%;
 }
 
+/* ── Window title bar with right-aligned TypeScript | Rust switch ── */
+.rh-bar-split {
+  justify-content: space-between;
+}
+
+.rh-bar-name {
+  min-width: 0;
+}
+
+.rh-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.rh-bar-lang {
+  margin-left: auto;
+  flex: none;
+}
+
+.ml-win .rh-bar-lang .dk-variant-switch [role='tablist'] {
+  border-color: var(--color-fd-border);
+  background: var(--color-fd-background);
+}
+
+.ml-win .rh-bar-lang .dk-variant-switch [role='tab'] {
+  padding: 3.5px 7px 2.5px;
+  color: var(--color-fd-muted-foreground);
+}
+
+.ml-win .rh-bar-lang .dk-variant-switch [role='tab']:hover {
+  color: var(--color-fd-foreground);
+}
+
+.ml-win .rh-bar-lang .dk-variant-switch [role='tab'][data-state='active'],
+.ml-win .rh-bar-lang .dk-variant-switch:not(:has([role='tab'][data-state='active'])) [role='tab']:first-child {
+  color: var(--color-fd-primary);
+  background: var(--dk-switch-on);
+}
+
+.dark .ml-win .rh-bar-lang .dk-variant-switch [role='tablist'] {
+  border-color: hsl(0 0% 22%);
+  background: hsl(0 0% 6.5%);
+}
+
+.dark .ml-win .rh-bar-lang .dk-variant-switch [role='tab'] {
+  color: hsl(0 0% 58%);
+}
+
+.dark .ml-win .rh-bar-lang .dk-variant-switch [role='tab']:hover {
+  color: hsl(0 0% 90%);
+}
+
+.dark .ml-win .rh-bar-lang .dk-variant-switch [role='tab'][data-state='active'],
+.dark .ml-win .rh-bar-lang .dk-variant-switch:not(:has([role='tab'][data-state='active'])) [role='tab']:first-child {
+  color: #ffd43b;
+  background: hsl(0 0% 16%);
+}
+
+/* ── Language-switched code windows (ImportVisual, AgentEdit, ErrorWindow) ── */
+.rh-lang-win-body {
+  position: relative;
+}
+
+.rh-lang-win-body > .rh-code {
+  padding: 1.25rem 1.5rem 9.5rem;
+  color: var(--ml-win-fg);
+}
+
+.rh-agent .rh-lang-win-body > .rh-code {
+  padding-bottom: calc(9.5rem + var(--rh-lh));
+}
+
+/* Inside .rh-lang-win-body (below .ml-bar), .rh-hover positions from the top of the body, not the bar. */
+.rh-lang-win-body .rh-hover {
+  top: calc(1.25rem + 5 * var(--rh-lh) + 4px);
+}
+
+.rh-lang-win-body.rh-rs-body > .rh-rs-code,
+.rh-agent .rh-lang-win-body.rh-rs-body > .rh-rs-code {
+  padding-bottom: calc(var(--rh-type-lines) * var(--rh-lh) + 3.25rem);
+}
+
+.rh-rs-body .rh-rs-hover {
+  top: calc(1.25rem + var(--rh-line) * var(--rh-lh) + 4px);
+  left: calc(1.5rem + var(--rh-col) * 1ch - 0.875rem - 1px);
+}
+
+/* Beat 05: TypeScript diagnostic body and Rust cargo build terminal error. */
+.rh-error-ts {
+  position: relative;
+}
+
+.rh-error-ts > .rh-code {
+  padding: 1.25rem 1.5rem 5.5rem;
+  color: var(--ml-win-fg);
+}
+
+.rh-error-ts .rh-diag {
+  top: calc(1.25rem + (var(--rh-at) + 1) * var(--rh-lh) + 6px);
+}
+
+.rh-rs-term {
+  padding: 1.25rem 1.5rem;
+  font-size: 0.78125rem;
+  line-height: 1.375rem;
+  color: var(--ml-win-fg);
+}
+
+.rh-rt-er {
+  color: #cf222e;
+  font-weight: 700;
+}
+
+.rh-rt-b {
+  color: #1f2328;
+  font-weight: 700;
+}
+
+.rh-rt-bl {
+  color: #0550ae;
+  font-weight: 700;
+}
+
+.rh-rt-ps {
+  color: var(--ml-win-dim);
+}
+
+.rh-rt-c {
+  color: #1f2328;
+}
+
+.dark .rh-rt-er {
+  color: hsl(2 78% 66%);
+}
+
+.dark .rh-rt-b {
+  color: hsl(0 0% 98%);
+}
+
+.dark .rh-rt-bl {
+  color: hsl(212 92% 68%);
+}
+
+.dark .rh-rt-c {
+  color: hsl(0 0% 98%);
+}
 /* ── Medium & narrow screens ── */
 @media (max-width: 1074px) {
   .rh-bp-page .ml-nav,
@@ -965,10 +1157,60 @@
     padding-inline: 1.25rem;
   }
 
+  .rh-ov-title {
+    font-size: 1.0625rem;
+    line-height: 1.375rem;
+    white-space: nowrap;
+  }
+
+  .rh-ov-lang .dk-variant-switch [role='tab'] {
+    padding: 4px 6px 3px;
+  }
+
   .rh-ov-code {
     padding: 0.8125rem 0.75rem;
     font-size: clamp(0.625rem, 2.65vw, 0.75rem);
     line-height: 1.25rem;
+  }
+
+  .rh-lang-win-body > .rh-code {
+    padding: 0.875rem 0.75rem 8.5rem;
+  }
+
+  .rh-agent .rh-lang-win-body > .rh-code {
+    padding-bottom: calc(8.5rem + var(--rh-lh));
+  }
+
+  /* .rh-bp-page outranks home-landing.css's phone `.rh-import .rh-hover`, whose top counts the bar. */
+  .rh-bp-page .rh-lang-win-body .rh-hover {
+    top: calc(0.875rem + 5 * var(--rh-lh) + 4px);
+    left: 0.75rem;
+  }
+
+  .rh-lang-win-body.rh-rs-body > .rh-rs-code,
+  .rh-agent .rh-lang-win-body.rh-rs-body > .rh-rs-code {
+    padding-bottom: calc(var(--rh-type-lines) * var(--rh-lh) + 2.75rem);
+  }
+
+  .rh-bp-page .rh-rs-body .rh-rs-hover {
+    top: calc(0.875rem + var(--rh-line) * var(--rh-lh) + 4px);
+    left: 0.75rem;
+  }
+
+  .rh-error-ts > .rh-code {
+    padding: 0.875rem 0.75rem 5.5rem;
+  }
+
+  .rh-error-ts .rh-diag {
+    top: calc(0.875rem + (var(--rh-at) + 1) * var(--rh-lh) + 6px);
+    left: 0.75rem;
+    max-width: calc(100% - 1.5rem);
+  }
+
+  .rh-rs-term {
+    padding: 0.875rem 0.75rem;
+    font-size: 0.6875rem;
+    line-height: 1.125rem;
   }
 
   .rh-hero-actions {

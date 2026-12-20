@@ -66,7 +66,7 @@ reylo = { version = "0.12", features = [
 ] }
 ```
 
-A statement that reads a type whose feature is off fails to compile, and says which feature to turn on. Reylo's crates need Rust 1.94 or later, the oldest sqlx 0.9 builds on.
+A statement that reads a type whose feature is off fails to compile, and says which feature to turn on. A Postgres multirange column or parameter fails to compile: cast it with `::text`, or read it as `array(select unnest(col))`. Reylo's crates need Rust 1.94 or later, the oldest sqlx 0.9 builds on.
 
 On sqlx 0.8, turn off Reylo's default features and turn on `sqlx_0_8`:
 
@@ -76,7 +76,7 @@ reylo = { version = "0.12", default-features = false, features = ["sqlx_0_8", "p
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "chrono"] }
 ```
 
-On sqlx 0.8, enable sqlx's own `json`, `chrono`, `time` and `uuid` features as your types need them (`json` is enabled by default).
+On sqlx 0.8, enable sqlx's own `json`, `chrono`, `time` and `uuid` features as your types need them (`json` is enabled by default). A MySQL 9 `VECTOR` needs sqlx 0.9: on sqlx 0.8, cast it to `binary`.
 
 ### Database
 

@@ -154,7 +154,7 @@ In Rust, `#[reylo::sql]` writes these types:
 | A row value of a table, a subquery or a composite type | a struct the module holds |
 | `point`, `box`, `circle` and the other geometric types | sqlx's `PgPoint`, `PgBox`, `PgCircle` and the rest |
 | A range | sqlx's `PgRange` |
-| A multirange | cast to `text`, or `array(select unnest(col))` — sqlx rejects Postgres multiranges (`typtype = 'm'`) when preparing a statement |
+| A multirange | fails to compile, since sqlx rejects Postgres multiranges (`typtype = 'm'`) when preparing a statement: cast it to `text`, or `array(select unnest(col))` |
 | pgvector's `vector`, `halfvec`, `sparsevec` | `pgvector::Vector`, `pgvector::HalfVector`, `String` |
 | `hstore`, `ltree`, `lquery`, `cube`, `earth` | sqlx's `PgHstore`, `PgLTree`, `PgLQuery`, `PgCube` |
 | `xml`, `jsonpath`, `tsvector`, `tsquery`, `pg_lsn`, `tid`, `refcursor`, `pg_snapshot`, `ltxtquery` | `String` |
