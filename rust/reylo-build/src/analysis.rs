@@ -52,6 +52,7 @@ const OFFLINE_TTL: Duration = Duration::from_secs(60);
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 struct Session<C, D> {
     url: String,
+    require_live: bool,
     conn: Option<C>,
     /// The schema's fingerprint, or why the database could not be reached, and when.
     schema: Option<(Result<String, String>, SystemTime)>,
@@ -104,12 +105,12 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     Ok(RUNTIME.get().expect("set above"))
 }
 
-/// The session for `url`, a new one where the last expansion named another database.
+/// Do not carry a fingerprint across a change of database or live requirement.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
-fn session<C, D>(cell: &'static Mutex<Option<Session<C, D>>>, url: &str) -> MutexGuard<'static, Option<Session<C, D>>> {
+fn session<C, D>(cell: &'static Mutex<Option<Session<C, D>>>, url: &str, require_live: bool) -> MutexGuard<'static, Option<Session<C, D>>> {
     let mut guard = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if guard.as_ref().map_or(true, |s| s.url != url) {
-        *guard = Some(Session { url: url.to_string(), conn: None, schema: None, answers: AnswerCache::default() });
+    if guard.as_ref().map_or(true, |s| s.url != url || s.require_live != require_live) {
+        *guard = Some(Session { url: url.to_string(), require_live, conn: None, schema: None, answers: AnswerCache::default() });
     }
     guard
 }
@@ -188,6 +189,9 @@ fn recorded(dir: &Path, cwd: &Path, sql: &str, url: Option<&str>) -> Result<(Dia
     let located = locate(dir, cwd, url)?;
     let queries = located.cache.join("queries");
     let Some(url) = located.url.clone() else {
+        if located.require_live {
+            return Err(format!("REYLO_REQUIRE_LIVE=1: {}", located.missing));
+        }
         // No URL: whichever database the cache holds an analysis of the statement for.
         for dialect in [Dialect::Postgres, Dialect::Sqlite, Dialect::Mysql] {
             let Some(key) = statement_key(dialect, sql) else { continue };
@@ -202,14 +206,14 @@ fn recorded(dir: &Path, cwd: &Path, sql: &str, url: Option<&str>) -> Result<(Dia
     let analysis = match dialect {
         #[cfg(feature = "postgres")]
         Dialect::Postgres => runtime()?.block_on(async {
-            let mut guard = session(&POSTGRES, &url);
+            let mut guard = session(&POSTGRES, &url, located.require_live);
             postgres(&located, &queries, sql, guard.as_mut().expect("made by session")).await
         })?,
         #[cfg(feature = "sqlite")]
         Dialect::Sqlite => sqlite(&located, &queries, &url, sql)?,
         #[cfg(feature = "mysql")]
         Dialect::Mysql => runtime()?.block_on(async {
-            let mut guard = session(&MYSQL, &url);
+            let mut guard = session(&MYSQL, &url, located.require_live);
             mysql(&located, &queries, sql, guard.as_mut().expect("made by session")).await
         })?,
         #[allow(unreachable_patterns)]
@@ -235,6 +239,7 @@ struct Located {
     source: String,
     /// What to say where no URL is set.
     missing: String,
+    require_live: bool,
     /// Whether the caller named the URL (`--url`), whose database alone answers: never another's entries.
     /// Only SQLite's analysis falls back on entries recorded for another database.
     #[cfg(feature = "sqlite")]
@@ -250,9 +255,10 @@ fn locate(dir: &Path, cwd: &Path, given: Option<&str>) -> Result<Located, String
     // Resolving the project reads files and runs nothing; its URL, which may run a command, is kept
     // per project, so every directory of one project shares it.
     let project = reylo_engine::project::Project::resolve_from(dir, cwd, std::env::vars().collect())?;
+    let require_live = project.require_live()?;
     let key = project.root.clone();
     let mut held = LOCATED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((_, _, located)) = held.iter().find(|(m, at, _)| *m == key && at.elapsed() < URL_TTL).filter(|_| given.is_none()) {
+    if let Some((_, _, located)) = held.iter().find(|(m, at, l)| *m == key && l.require_live == require_live && at.elapsed() < URL_TTL).filter(|_| given.is_none()) {
         return Ok(located.clone());
     }
     // A URL the caller names stands in for the project's, which is left unread, so that neither a
@@ -268,6 +274,7 @@ fn locate(dir: &Path, cwd: &Path, given: Option<&str>) -> Result<Located, String
         url,
         source,
         missing: project.missing_url(),
+        require_live,
         #[cfg(feature = "sqlite")]
         given: given.is_some(),
     };
@@ -506,6 +513,9 @@ fn sqlite_schema(conn: &rusqlite::Connection) -> Result<reylo_engine::Schema, St
 /// that is a file has no server to mistake: its project built elsewhere, as in a container, names
 /// the same file at another path (`#offlineEntry` in `src/analyze.ts`).
 fn offline(located: &Located, queries: &Path, statement: &str, server: &str, others: bool, found: &str) -> Result<Value, String> {
+    if located.require_live {
+        return Err(format!("REYLO_REQUIRE_LIVE=1: {found}"));
+    }
     let entry = offline_entry(queries, statement, server, others).map_err(|next| format!("{}{}; {} {next}.", found[..1].to_uppercase(), &found[1..], located.cache_name()))?;
     unverified(located, found, &entry);
     Ok(entry["analysis"].clone())
@@ -709,6 +719,16 @@ fn sha256(text: &str) -> String {
 mod tests {
     use super::{exclude, home, newest_entry, offline_entry, old_lock, place, read_entry, sha256, unverified_line, utc_day, ENTRY_VERSION};
     use serde_json::json;
+
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[test]
+    fn a_change_in_the_live_requirement_starts_a_new_session() {
+        use super::{session, Mutex, Session};
+        static CELL: Mutex<Option<Session<(), ()>>> = Mutex::new(None);
+        session(&CELL, "db", false).as_mut().unwrap().conn = Some(());
+        assert!(session(&CELL, "db", false).as_ref().unwrap().conn.is_some());
+        assert!(session(&CELL, "db", true).as_ref().unwrap().conn.is_none());
+    }
 
     #[test]
     fn an_entry_with_an_error_no_analysis_is_kept_with_is_read_as_none() {
