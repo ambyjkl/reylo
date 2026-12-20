@@ -267,7 +267,7 @@
   width: 11px;
   height: 11px;
   pointer-events: none;
-  z-index: 3;
+  z-index: 4;
 }
 
 .rh-xhair::before,
@@ -296,6 +296,8 @@
 .rh-xhair-tr { top: -6px; right: -6px; }
 .rh-xhair-bl { bottom: -6px; left: -6px; }
 .rh-xhair-br { bottom: -6px; right: -6px; }
+.rh-xhair-tc { top: -6px; left: calc(50% - 6px); }
+.rh-xhair-bc { bottom: -6px; left: calc(50% - 6px); }
 
 /* Blueprint hero cell — background layers clip inside .rh-bp-bg so the top `+` crosshairs sit
    cleanly on the nav-to-rail intersection without clipping. */
@@ -475,6 +477,18 @@
   max-width: 100%;
 }
 
+.rh-bp-beat.rh-beat-flush {
+  padding: 4.25rem 0 0;
+}
+
+.rh-bp-beat.rh-beat-flush .rh-beat-head {
+  padding: 0 3rem;
+}
+
+.rh-bp-beat.rh-beat-flush .rh-visual {
+  margin-top: 3rem;
+}
+
 .rh-bp-page .rh-bp-end.ml-end {
   max-width: none;
   margin: 0;
@@ -542,73 +556,103 @@
   border-top: 0;
 }
 
-/* Keep Beat 01's 13-word overview sentence on two balanced lines above the two cards. */
+/* Keep Beat 01's 13-word overview sentence on two balanced lines above the split blueprint cells. */
 #overview .rh-beat-head {
-  max-width: 48rem;
+  max-width: 50rem;
 }
 
-/* ── Beat 01: Two framed cards (Reylo Engine + Reylo Migrate) ── */
+/* ── Beat 01: Corner-ticked blueprint split cells (Reylo Engine + Reylo Migrate) ── */
 .rh-ov-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
   width: 100%;
+  border-top: 1px solid var(--color-fd-border);
   text-align: left;
 }
 
 .rh-ov-card {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 4;
   min-width: 0;
   max-width: 100%;
-  padding: 1.75rem 1.75rem 1.625rem;
-  border: 1px solid var(--color-fd-border);
-  border-radius: 0.875rem;
-  background: var(--color-fd-card);
   text-decoration: none;
   color: inherit;
-  transition: border-color 160ms, background-color 160ms, box-shadow 160ms;
+  transition: background-color 160ms;
+}
+
+.rh-ov-card:first-of-type {
+  border-right: 1px solid var(--color-fd-border);
+}
+
+/* Luminous yellow top drafting seam on hover. */
+.rh-ov-card::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--dk-accent), transparent);
+  opacity: 0;
+  transition: opacity 180ms;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .rh-ov-card:hover {
-  border-color: color-mix(in oklab, var(--dk-accent) 45%, var(--color-fd-border));
-  box-shadow: 0 14px 36px -20px rgb(0 0 0 / 0.45);
+  background: color-mix(in oklab, var(--color-fd-card) 55%, transparent);
 }
 
-.dark .rh-ov-card:hover {
-  border-color: rgb(251 196 14 / 0.42);
-  box-shadow: 0 18px 44px -22px rgb(251 196 14 / 0.16);
+.rh-ov-card:hover::before {
+  opacity: 1;
 }
 
-.rh-ov-card-head {
+.rh-ov-card:focus-visible {
+  outline: 2px solid var(--dk-accent);
+  outline-offset: -2px;
+}
+
+.rh-ov-card:hover .rh-ov-arrow {
+  transform: translateY(2px);
+}
+
+.rh-ov-top {
   display: flex;
   align-items: center;
-  gap: 0.875rem;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1.875rem 2rem 0;
 }
 
-/* Yellow product icon tile matching product-switcher.tsx, with generous breathing room around both marks. */
-.rh-prod-tile {
-  flex: none;
+.rh-ov-title {
+  margin: 0;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 2.375rem;
-  height: 2.375rem;
-  border-radius: 0.625rem;
-  border: 1px solid hsl(44 72% 80%);
-  background: hsl(44 100% 95%);
-  color: hsl(38 72% 28%);
+  gap: 0.6875rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.625rem;
+  letter-spacing: -0.02em;
+  color: var(--color-fd-headings);
 }
 
-.dark .rh-prod-tile {
-  border-color: color-mix(in oklab, #fbc40e 30%, var(--color-fd-border));
-  background: color-mix(in oklab, #fbc40e 12%, var(--color-fd-card));
+.rh-ov-title svg {
+  flex: none;
+  color: hsl(38 86% 34%);
+  translate: 0 -0.5px;
+}
+
+.dark .rh-ov-title svg {
   color: #fbc40e;
+  filter: drop-shadow(0 0 6px rgb(255 200 31 / 0.45));
 }
 
 .rh-prod-svg-reylo {
   width: 1.375rem;
-  height: auto;
+  height: 0.8125rem;
 }
 
 .rh-prod-svg-migrate {
@@ -616,21 +660,20 @@
   height: 1.1875rem;
 }
 
-.dark .rh-prod-tile svg {
-  filter: var(--saber-glow-soft);
-}
-
-.rh-ov-title {
-  margin: 0;
-  font-size: 1.375rem;
-  font-weight: 600;
-  line-height: 1.75rem;
-  letter-spacing: -0.025em;
-  color: var(--color-fd-headings);
+.rh-ov-tag {
+  font-family: var(--font-code);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1rem;
+  letter-spacing: 0.08em;
+  color: var(--color-fd-muted-foreground);
+  opacity: 0.7;
+  user-select: none;
 }
 
 .rh-ov-body {
-  margin: 1rem 0 0;
+  margin: 0;
+  padding: 0.75rem 2rem 1.5rem;
   font-size: 0.9375rem;
   line-height: 1.5rem;
   color: var(--color-fd-muted-foreground);
@@ -640,19 +683,59 @@
   font-family: var(--font-code);
   font-size: 0.88em;
   padding: 0.1em 0.34em;
-  border-radius: 0.3125rem;
-  background: color-mix(in oklab, var(--color-fd-foreground) 9%, transparent);
+  border-radius: 0.1875rem;
+  background: color-mix(in oklab, var(--color-fd-foreground) 8%, transparent);
   color: var(--color-fd-foreground);
+  white-space: nowrap;
 }
+
+/* Inset 0px drafting code plate accented with 6px L-corner brackets that light up yellow on hover. */
+.rh-ov-code-wrap {
+  min-width: 0;
+  padding: 0 2rem;
+}
+
+.rh-ov-code-box {
+  position: relative;
+  border: 1px solid var(--color-fd-border);
+  border-radius: 0;
+  background: hsl(0 0% 97%);
+  transition: border-color 160ms;
+}
+
+.dark .rh-ov-code-box {
+  background: #09090c;
+}
+
+.rh-ov-tick {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+  border-color: var(--color-fd-muted-foreground);
+  opacity: 0.72;
+  transition: border-color 160ms, opacity 160ms;
+}
+
+.rh-ov-card:hover .rh-ov-tick {
+  border-color: hsl(39 94% 40%);
+  opacity: 1;
+}
+
+.dark .rh-ov-card:hover .rh-ov-tick {
+  border-color: var(--dk-accent);
+}
+
+.rh-ov-tick-tl { top: -1px; left: -1px; border-top: 1.5px solid; border-left: 1.5px solid; }
+.rh-ov-tick-tr { top: -1px; right: -1px; border-top: 1.5px solid; border-right: 1.5px solid; }
+.rh-ov-tick-bl { bottom: -1px; left: -1px; border-bottom: 1.5px solid; border-left: 1.5px solid; }
+.rh-ov-tick-br { bottom: -1px; right: -1px; border-bottom: 1.5px solid; border-right: 1.5px solid; }
 
 /* Follows light/dark theme with Shiki's github-light / github-dark token palette. */
 .rh-ov-code {
-  margin: 1.375rem 0 0;
-  padding: 0.875rem 1rem;
-  border: 1px solid var(--color-fd-border);
-  border-radius: 0.625rem;
-  background: var(--color-fd-background);
-  font: 400 0.75rem/1.375rem var(--font-code);
+  margin: 0;
+  padding: 0.9375rem 1.125rem;
+  font: 400 0.765625rem/1.375rem var(--font-code);
   color: #24292e;
   overflow-x: auto;
   max-width: 100%;
@@ -661,18 +744,18 @@
 .rh-ov-code .rh-pk-kw { color: #d73a49; }
 .rh-ov-code .rh-pk-fn { color: #6f42c1; }
 .rh-ov-code .rh-pk-str { color: #032f62; }
+.rh-ov-code .rh-pk-num { color: #005cc5; }
 .rh-ov-code .rh-pk-ok { color: #22863a; }
 .rh-ov-code .rh-pk-mu { color: #6a737d; }
 
 .dark .rh-ov-code {
-  border-color: var(--ml-win-border);
-  background: var(--ml-win);
-  color: var(--ml-win-fg);
+  color: #e6edf3;
 }
 
 .dark .rh-ov-code .rh-pk-kw { color: #f97583; }
 .dark .rh-ov-code .rh-pk-fn { color: #79b8ff; }
 .dark .rh-ov-code .rh-pk-str { color: #9ecbff; }
+.dark .rh-ov-code .rh-pk-num { color: #79b8ff; }
 .dark .rh-ov-code .rh-pk-ok { color: #85e89d; }
 .dark .rh-ov-code .rh-pk-mu { color: #8b949e; }
 
@@ -681,14 +764,18 @@
   white-space: pre;
 }
 
+.rh-ov-foot {
+  display: flex;
+  align-items: center;
+  padding: 1.25rem 2rem 1.75rem;
+}
+
 .rh-ov-cta {
   display: inline-flex;
   align-items: center;
   gap: 0.4375rem;
-  margin-top: auto;
-  padding-top: 1.375rem;
-  font: 500 0.875rem/1.25rem var(--font-text);
-  color: var(--color-fd-headings);
+  font: 500 0.84375rem/1.25rem var(--font-text);
+  color: hsl(0 0% 8%);
 }
 
 .dark .rh-ov-cta {
@@ -704,6 +791,8 @@
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
+  translate: 0 0.25px;
+  transition: transform 140ms;
 }
 
 /* ── Unboxed visual adaptations inside single-column beats ── */
@@ -775,13 +864,6 @@
   width: 86%;
 }
 
-/* Keep desktop code blocks horizontally level across both overview cards. */
-@media (min-width: 800px) {
-  .rh-ov-body {
-    min-height: 4.5rem;
-  }
-}
-
 /* ── Medium & narrow screens ── */
 @media (max-width: 1074px) {
   .rh-bp-page .ml-nav,
@@ -792,7 +874,23 @@
 
 @media (max-width: 799px) {
   .rh-ov-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rh-ov-card {
+    display: flex;
+    flex-direction: column;
+    grid-row: auto;
+  }
+
+  .rh-ov-card:first-of-type {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-fd-border);
+  }
+
+  .rh-xhair-tc,
+  .rh-xhair-bc {
+    display: none;
   }
 }
 
@@ -839,6 +937,18 @@
     padding: 3.5rem 1.125rem 3.25rem;
   }
 
+  .rh-bp-beat.rh-beat-flush {
+    padding: 3.5rem 0 0;
+  }
+
+  .rh-bp-beat.rh-beat-flush .rh-beat-head {
+    padding-inline: 1.125rem;
+  }
+
+  .rh-bp-beat.rh-beat-flush .rh-visual {
+    margin-top: 2.25rem;
+  }
+
   .rh-bp-page .rh-bp-end.ml-end {
     padding: 4.5rem 1.25rem 5rem;
   }
@@ -848,8 +958,17 @@
     left: 1rem;
   }
 
-  .rh-ov-card {
-    padding: 1.375rem 1.25rem;
+  .rh-ov-top,
+  .rh-ov-body,
+  .rh-ov-code-wrap,
+  .rh-ov-foot {
+    padding-inline: 1.25rem;
+  }
+
+  .rh-ov-code {
+    padding: 0.8125rem 0.75rem;
+    font-size: clamp(0.625rem, 2.65vw, 0.75rem);
+    line-height: 1.25rem;
   }
 
   .rh-hero-actions {

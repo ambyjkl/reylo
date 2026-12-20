@@ -32,7 +32,7 @@ import './home-blueprint.css';
  * The homepage, at / (app/routes/home.tsx), for Reylo and Reylo Migrate together: a sticky top
  * announcement bar above the nav, continuous 1024px (16 × 64px) vertical blueprint rails with `+`
  * drafting crosshairs and glowing yellow beat indices, a centered open-mark hero over a 64px grid,
- * Beat 01 pairing framed Reylo Engine and Reylo Migrate cards, twelve unboxed sentence-and-visual
+ * Beat 01 pairing corner-ticked Reylo Engine and Reylo Migrate blueprint cells, twelve unboxed sentence-and-visual
  * beats flowing from Reylo Engine into Reylo Migrate, and the closing install call to action.
  * Every statement, type, and error is captured from the docs (lib/home-examples.ts), except the
  * agent beat's edit. Nothing reads the scroll position; no tab or dialect turns by itself.
@@ -96,6 +96,7 @@ type Beat = {
   heading: ReactNode;
   note?: ReactNode;
   width?: 'code' | 'medium' | 'wide';
+  flush?: boolean;
   visual: ReactNode;
 };
 
@@ -179,26 +180,22 @@ function DatabaseStrip() {
   );
 }
 
-/* ── Beat 01: Reylo Engine + Reylo Migrate overview cards ───────────────── */
+/* ── Beat 01: Reylo Engine + Reylo Migrate blueprint split cells ────────── */
 
-function EngineTile() {
+function EngineMark() {
   return (
-    <span className="rh-prod-tile" aria-hidden="true">
-      <svg viewBox="0 0 400 235.47" fill="currentColor" className="rh-prod-svg-reylo">
-        <path d={wordmark.mark} />
-      </svg>
-    </span>
+    <svg viewBox="0 0 400 235.47" width="22" height="13" fill="currentColor" aria-hidden="true" className="rh-prod-svg-reylo">
+      <path d={wordmark.mark} />
+    </svg>
   );
 }
 
-function MigrateTile() {
+function MigrateMark() {
   return (
-    <span className="rh-prod-tile" aria-hidden="true">
-      <svg viewBox="0 0 100 100" fill="currentColor" className="rh-prod-svg-migrate">
-        <path className="reylo-migrate-mark-light" d={MIGRATE_MARK_LIGHT} />
-        <path className="reylo-migrate-mark-dark" d={MIGRATE_MARK_DARK} />
-      </svg>
-    </span>
+    <svg viewBox="0 0 100 100" width="19" height="19" fill="currentColor" aria-hidden="true" className="rh-prod-svg-migrate">
+      <path className="reylo-migrate-mark-light" d={MIGRATE_MARK_LIGHT} />
+      <path className="reylo-migrate-mark-dark" d={MIGRATE_MARK_DARK} />
+    </svg>
   );
 }
 
@@ -212,6 +209,7 @@ function DownArrowIcon() {
 
 type EngineCardData = {
   id: 'engine' | 'migrate';
+  tag: string;
   title: string;
   body: ReactNode;
   cta: string;
@@ -222,6 +220,7 @@ type EngineCardData = {
 const ENGINE_CARDS: readonly EngineCardData[] = [
   {
     id: 'engine',
+    tag: '01 / A',
     title: 'Reylo Engine',
     body: (
       <>
@@ -236,7 +235,7 @@ const ENGINE_CARDS: readonly EngineCardData[] = [
           <span className="rh-pk-kw">import</span> getUser <span className="rh-pk-kw">from</span> <span className="rh-pk-str">&quot;./get_user.sql&quot;</span>;
         </span>
         <span className="rh-ov-line">
-          <span className="rh-pk-kw">const</span> user = <span className="rh-pk-kw">await</span> getUser.<span className="rh-pk-fn">run</span>(db, {'{'} id: 1 {'}'});
+          <span className="rh-pk-kw">const</span> user = <span className="rh-pk-kw">await</span> getUser.<span className="rh-pk-fn">run</span>(db, {'{'} id: <span className="rh-pk-num">1</span> {'}'});
         </span>
         <span className="rh-ov-line rh-pk-mu">{'// ^? { id: number; name: string } | null'}</span>
       </pre>
@@ -244,6 +243,7 @@ const ENGINE_CARDS: readonly EngineCardData[] = [
   },
   {
     id: 'migrate',
+    tag: '01 / B',
     title: 'Reylo Migrate',
     body: (
       <>
@@ -261,7 +261,7 @@ const ENGINE_CARDS: readonly EngineCardData[] = [
           <span className="rh-pk-ok">✓</span> Wrote reylo/migrations/20261104_add_bio.sql
         </span>
         <span className="rh-ov-line">
-          <span className="rh-pk-ok">✓</span> Applied 1 migration · reylo.lock updated
+          <span className="rh-pk-ok">✓</span> Applied 1 migration and updated reylo.lock
         </span>
       </pre>
     ),
@@ -271,18 +271,37 @@ const ENGINE_CARDS: readonly EngineCardData[] = [
 function OverviewCards() {
   return (
     <div className="rh-ov-grid">
+      <span className="rh-xhair rh-xhair-tl" aria-hidden="true" />
+      <span className="rh-xhair rh-xhair-tr" aria-hidden="true" />
+      <span className="rh-xhair rh-xhair-tc" aria-hidden="true" />
+      <span className="rh-xhair rh-xhair-bc" aria-hidden="true" />
       {ENGINE_CARDS.map((card) => (
         <a key={card.id} href={card.href} className="rh-ov-card">
-          <div className="rh-ov-card-head">
-            {card.id === 'engine' ? <EngineTile /> : <MigrateTile />}
-            <h3 className="rh-ov-title">{card.title}</h3>
+          <div className="rh-ov-top">
+            <h3 className="rh-ov-title">
+              {card.id === 'engine' ? <EngineMark /> : <MigrateMark />}
+              <span>{card.title}</span>
+            </h3>
+            <span className="rh-ov-tag" aria-hidden="true">
+              {card.tag}
+            </span>
           </div>
           <p className="rh-ov-body">{card.body}</p>
-          {card.snippet}
-          <span className="rh-ov-cta">
-            <span>{card.cta}</span>
-            <DownArrowIcon />
-          </span>
+          <div className="rh-ov-code-wrap">
+            <div className="rh-ov-code-box">
+              <span className="rh-ov-tick rh-ov-tick-tl" aria-hidden="true" />
+              <span className="rh-ov-tick rh-ov-tick-tr" aria-hidden="true" />
+              <span className="rh-ov-tick rh-ov-tick-bl" aria-hidden="true" />
+              <span className="rh-ov-tick rh-ov-tick-br" aria-hidden="true" />
+              {card.snippet}
+            </div>
+          </div>
+          <div className="rh-ov-foot">
+            <span className="rh-ov-cta">
+              <span>{card.cta}</span>
+              <DownArrowIcon />
+            </span>
+          </div>
         </a>
       ))}
     </div>
@@ -710,6 +729,7 @@ const BEATS: Beat[] = [
     id: 'overview',
     heading: 'Reylo is a SQL-first toolkit with two parts: Reylo Engine and Reylo Migrate.',
     width: 'wide',
+    flush: true,
     visual: <OverviewCards />,
   },
   {
@@ -842,7 +862,11 @@ export function HomeLanding({ stars, agentPrompt }: { stars?: number; agentPromp
 
           <main className="rh-bp-flow">
             {BEATS.map((beat, idx) => (
-              <section key={beat.id} id={beat.id} className={`rh-bp-band rh-bp-beat rh-beat-${beat.width ?? 'code'}`}>
+              <section
+                key={beat.id}
+                id={beat.id}
+                className={`rh-bp-band rh-bp-beat rh-beat-${beat.width ?? 'code'}${beat.flush ? ' rh-beat-flush' : ''}`}
+              >
                 <Crosshairs />
                 <span className="rh-bp-index" aria-hidden="true">
                   {String(idx + 1).padStart(2, '0')}
