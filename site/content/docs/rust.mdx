@@ -432,9 +432,9 @@ error[E0560]: struct `Params` has no field named `user_id`
 
 Each analyzed statement is cached in `reylo/.cache/` ([offline builds](/docs/deployment#offline-builds)). How the macro reads that cache depends on your database URL:
 
-- **No URL set:** With no `direct_url` or `DATABASE_URL`, the macro reads the statement's newest cached entry from any database.
-- **Unreachable database:** A Postgres or MySQL URL reads only entries cached for that same server. A missing SQLite file falls back to the newest cached entry from any path.
-- **Reachable database:** A live database always answers directly and never falls back to `reylo/.cache/`.
+- **No URL set:** With no `direct_url` or `DATABASE_URL`, the macro builds from the statement's newest cached entry.
+- **Unreachable database:** A Postgres or MySQL URL reads only entries cached for that same server. A missing SQLite file checks its own entry first, then falls back to the newest entry from another path.
+- **Reachable database:** A reachable database reuses cache entries that match its live schema fingerprint. When a statement fails live analysis, the build errors instead of falling back to an unverified cache.
 
 Because `reylo/.cache/` is ignored by git by default, CI or container builds without a database have two options:
 
