@@ -256,7 +256,7 @@ What `.run()` returns follows the statement's cardinality:
 | Any number | `Vec<Row>` |
 | None: a write with no `returning` | `u64`, the number of rows it changed |
 
-Each column of `Row` is its [Rust type](https://reylo.dev/docs/typescript#primitives), in an `Option` where it may be null. The struct derives `Debug`, `Clone` and `PartialEq`, and serde's `Serialize` where every field's type has it. A second row where the cardinality allows one is an error, `reylo::UnexpectedRow`.
+Each column of `Row` is its [Rust type](https://reylo.dev/docs/typescript/primitives), in an `Option` where it may be null. The struct derives `Debug`, `Clone` and `PartialEq`, and serde's `Serialize` where every field's type has it. A second row where the cardinality allows one is an error, `reylo::UnexpectedRow`.
 
 To read rows into a struct of your own, name it `Row` in the module. Each field takes its column through `Into`, and an enum field through `.cast()`, so its enum needs `#[reylo::reflect]` ([Enums](https://reylo.dev/docs/rust#enums)):
 
