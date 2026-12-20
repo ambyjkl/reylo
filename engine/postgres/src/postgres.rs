@@ -414,7 +414,7 @@ pub const RELATION_COLUMNS_QUERY: RelationQuery = RelationQuery::new(concat!(
 ///   targets, with its oid and the built-in types that function's source is the base type of: a
 ///   cast to it from any other built-in type is a built-in one.
 /// - `version`, the server version number, which sets the JSON constructors available, what a
-///   cast of JSON null does, and which object aggregates are built in.
+///   cast of JSON null does, which aggregates are built in and what `JSON_ARRAY(query)` returns over no rows.
 /// - `deterministic`, from a database that holds no nondeterministic collation ([`DETERMINISTIC_ONLY`]).
 /// - `path cast`, from a database where a user's implicit cast, of any method, converts some type
 ///   to `path`, with those types: a `+` over a path and a value of one of them can be `path +
@@ -990,7 +990,7 @@ impl Session {
 /// The operators and field selections that might return a set or vary between calls.
 struct Operators {
     set_returning: HashSet<String>,
-    attributes: HashSet<String>,
+    attributes: Option<std::sync::Arc<HashSet<String>>>,
     acting_attributes: Option<std::sync::Arc<HashSet<String>>>,
     aggregate_attributes: Option<HashSet<String>>,
     mutable: HashSet<String>,
@@ -1008,7 +1008,7 @@ fn set_returning_operators(host: &Host) -> Lazy<Operators> {
     let attributes = attributes?.ok();
     Some(Operators {
         set_returning: operators?.unwrap_or_default().iter().filter_map(|r| r.first().and_then(as_str).map(String::from)).collect(),
-        attributes: attributes.as_deref().unwrap_or_default().iter().filter(|r| r.get(1).and_then(as_bool) == Some(true)).filter_map(|r| r.first().and_then(as_str).map(String::from)).collect(),
+        attributes: attributes.as_deref().map(|rows| rows.iter().filter(|r| r.get(1).and_then(as_bool) == Some(true)).filter_map(|r| r.first().and_then(as_str).map(String::from)).collect()).map(std::sync::Arc::new),
         acting_attributes: attributes.as_deref().map(crate::errors::acting_attributes).map(std::sync::Arc::new),
         aggregate_attributes: attributes.as_deref().map(|rows| rows.iter().filter(|r| r.get(3).and_then(as_bool) != Some(false)).filter_map(|r| r.first().and_then(as_str).map(String::from)).collect()),
         mutable: mutable?,
@@ -1024,7 +1024,7 @@ fn immutable(host: &Host, parsed: Option<&Parsed>, session: &Session) -> Lazy<in
     let functions = parsed.map(|p| p.functions.as_slice()).unwrap_or(&[]);
     let rows = if functions.is_empty() { Some(Ok(Vec::new())) } else { host.query_each(cardinality::FUNCTIONS_QUERY, functions.iter().map(|f| vec![json!([f])]), Scope::Statement) };
     let operators = session.operators(host)?;
-    let mut immutable = infer::Immutable { mutable_operators: operators.mutable.clone(), field_calls: operators.acting_attributes.clone(), aggregate_fields: operators.aggregate_attributes.clone(), ..Default::default() };
+    let mut immutable = infer::Immutable { mutable_operators: operators.mutable.clone(), field_calls: operators.acting_attributes.clone(), set_returning_fields: operators.attributes.clone(), aggregate_fields: operators.aggregate_attributes.clone(), ..Default::default() };
     for row in rows?.unwrap_or_default() {
         let Some(name) = row.first().and_then(as_str) else { continue };
         let flag = |at: usize| row.get(at).and_then(as_bool);
@@ -5561,7 +5561,7 @@ fn merge_keys(into: &mut Catalog, from: Catalog) {
 }
 
 fn build_catalog(operators: &Operators, rows: CatalogRows) -> Catalog {
-    let mut catalog = Catalog { set_returning_operators: operators.set_returning.clone(), set_returning_attributes: operators.attributes.clone(), acting_attributes: operators.acting_attributes.clone(), mutable_operators: operators.mutable.clone(), columns: Columns::from_rows(&rows.columns), ..Catalog::default() };
+    let mut catalog = Catalog { set_returning_operators: operators.set_returning.clone(), set_returning_attributes: operators.attributes.as_deref().cloned().unwrap_or_default(), acting_attributes: operators.acting_attributes.clone(), mutable_operators: operators.mutable.clone(), columns: Columns::from_rows(&rows.columns), ..Catalog::default() };
     for row in rows.columns {
         if let (Some(rel), Some(cols)) = (row.first().and_then(as_str), row.get(1).and_then(as_strings)) {
             let types: Vec<Option<u32>> = row.get(2).and_then(Value::as_array).map(|a| a.iter().map(as_u32).collect()).unwrap_or_default();
@@ -7202,15 +7202,16 @@ mod tests {
     }
 
     #[test]
-    fn a_strict_object_aggregate_needs_a_server_that_has_it() {
-        let before = trust_of(Ok(&[version_row(150000), vec![json!("opaque f"), json!("jsonb_object_agg_strict"), Value::Null, json!(2), json!(0)]]));
+    fn a_strict_json_aggregate_needs_a_server_that_has_it() {
+        let before = trust_of(Ok(&[version_row(150000), vec![json!("opaque f"), json!("jsonb_agg_strict"), Value::Null, json!(1), json!(0)], vec![json!("opaque f"), json!("jsonb_object_agg_strict"), Value::Null, json!(2), json!(0)]]));
         let since = trust_of(Ok(&[version_row(160000)]));
-        for name in ["json_object_agg_strict", "jsonb_object_agg_strict"] {
-            assert!(!before.builtin(name) && !before.aggregates(name, 2));
-            assert!(since.builtin(name) && since.aggregates(name, 2));
+        for (name, arity) in [("json_agg_strict", 1), ("jsonb_agg_strict", 1), ("json_object_agg_strict", 2), ("jsonb_object_agg_strict", 2)] {
+            assert!(!before.builtin(name) && !before.aggregates(name, arity));
+            assert!(since.builtin(name) && since.aggregates(name, arity));
         }
         assert!(before.builtin("jsonb_agg") && !before.sql_json_aggregates());
         assert!(!since.aggregates("jsonb_object_agg", 1) && since.aggregates("jsonb_object_agg", 2));
+        assert!(!since.empty_json_array() && trust_of(Ok(&[version_row(190000)])).empty_json_array());
     }
 
     #[test]
