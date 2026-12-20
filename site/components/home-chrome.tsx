@@ -15,7 +15,7 @@ import './home-landing.css';
  */
 
 /** The blog post (content/blog) the announcement banner links: the latest launch, which a patch release never replaces. */
-export const NEWS = { href: '/blog/reylo-0-12-0', title: 'Reylo v0.12 — Dynamic queries, editor LSP, and atomic batching' };
+export const NEWS = { href: '/blog/reylo-0-13-0', title: 'Reylo v0.13 — Reylo for Rust, Postgres streaming, and savepoints' };
 
 /** Sticky full-width release banner sitting at the very top of blueprint landing pages, above the main navigation bar. */
 export function StickyAnnouncementBar({ href = NEWS.href, title = NEWS.title }: { href?: string; title?: string } = {}) {
