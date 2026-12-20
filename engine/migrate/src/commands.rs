@@ -5671,8 +5671,12 @@ fn swept_note(server: &Server, swept: usize, log: Log<'_>) {
 
 #[cfg(feature = "cli")]
 fn left_out_note(server: &Server, log: Log<'_>) {
-    for line in server.note().into_iter().flat_map(str::lines) {
-        log(&note(line));
+    let Some((text, fix)) = server.note() else { return };
+    // One message, which init says again whole after its first run.
+    let lines = text.lines().map(note).collect::<Vec<_>>().join("\n");
+    match fix {
+        Some((lead, commands)) => log(&then(lines, &[(lead.as_str(), &commands.iter().map(String::as_str).collect::<Vec<_>>())])),
+        None => log(&lines),
     }
 }
 
@@ -10642,7 +10646,7 @@ fn shown_id(id: &str) -> String {
 
 /// A name as the shell is to be given it: quoted where it isn't one word, or holds a quote. The
 /// placeholder for a name to write is left to be written over.
-fn shell_word(name: &str) -> String {
+pub(crate) fn shell_word(name: &str) -> String {
     if name == "<new name>" || name.chars().all(|c| c.is_ascii_alphanumeric() || "_.$-/".contains(c)) {
         return name.to_string();
     }
@@ -13363,7 +13367,7 @@ async fn init_in(opts: &Options, schemas: &[String], log: Log<'_>) -> Result<i32
     let code = match recorded {
         Ok(0) => {
             // What the shadows leave out of this database holds for every command after.
-            for line in said.iter().filter(|l| l.contains(crate::db::LEFT_OUT)) {
+            for line in said.iter().filter(|l| l.contains(crate::db::LEFT_OUT) || l.contains(crate::db::MAY_LEAVE_OUT)) {
                 log(line);
             }
             0

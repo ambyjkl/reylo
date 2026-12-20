@@ -7977,7 +7977,8 @@ mod adversarial {
         p.output();
         assert_eq!(p.dev().await, 0, "{}", p.peek());
         let said = p.output();
-        assert_eq!(regex::Regex::new(r"Shadow databases leave out what \S+ owns here, the platform's").unwrap().find_iter(&said).count(), 1, "{said}");
+        let left_out = r"Shadow databases leave out the schema timescale_functions and public\.create_playground\(regclass, boolean\), owned here by \S+ \(a role madv_tiger can't act as\)\. This matters only to a migration that uses one of them, which fails in a shadow database\.";
+        assert_eq!(regex::Regex::new(left_out).unwrap().find_iter(&said).count(), 1, "{said}");
         assert_eq!(p.dry_run().await, 0, "{}", p.peek());
         assert_eq!(p.migrate().await, 0, "{}", p.peek());
         assert_eq!(p.status().await, 0, "{}", p.peek());
@@ -7993,13 +7994,18 @@ mod adversarial {
     /// platform's objects out and say how a role made by hand lets them in.
     pub async fn a_run_never_makes_a_role(mut p: P) {
         p.changes_server().await;
+        // Made by another scenario, which a role of the server's outlives: gone, the fix creates it.
+        p.exec("do $$ begin drop role if exists reylo_platform; exception when dependent_objects_still_exist then null; end $$").await;
+        let made = !p.rows("select 1 from pg_roles where rolname = 'reylo_platform'").await.is_empty();
         p.exec("do $$ begin create role madv_rolemaker login createdb createrole; exception when duplicate_object or unique_violation then null; end $$").await;
         // The role the shadows are made as below, made here by the server's superuser: one made by
         // madv_rolemaker, which may create roles, would make it that role's member, a change of this
         // role's memberships the run never made.
         p.exec("do $$ begin create role madv_hosted login createdb; exception when duplicate_object or unique_violation then null; end $$").await;
+        p.exec("do $$ begin create role madv_nocreatedb login; exception when duplicate_object or unique_violation then null; end $$").await;
         p.exec(&format!("alter database {} owner to madv_rolemaker", p.name)).await;
         p.exec("create schema timescale_functions; create function timescale_functions.helper() returns int language sql security definer as 'select 1'; create function public.create_playground() returns int language sql as 'select 1';").await;
+        let admin = p.url.clone();
         p.url = as_role(&p.url, "madv_rolemaker");
         p.exec("create table users (id int primary key)").await;
         // The roles and memberships no other scenario makes beside this one, and every membership of this role.
@@ -8021,13 +8027,55 @@ mod adversarial {
         p.output();
         assert_eq!(p.dev().await, 0, "{}", p.peek());
         assert_eq!(p.dry_run().await, 0, "{}", p.peek());
-        assert_has!(p.output(), r"Shadow databases leave out what \S+ owns here, the platform's, so a migration that uses it fails in them. To let them make it, create a role reylo_platform on their server and grant it to madv_rolemaker, the role they are made as");
-        // Shadows made on shadow_url's server, as its role: that role is the one named.
+        // What they leave out, by name; that it matters only to a migration that uses it; and the
+        // command that lets them make it, which this role, which may create roles, may run itself.
+        let said = p.output();
+        assert_has!(said.clone(), r"(?m)^» Shadow databases leave out the schema timescale_functions and public\.create_playground\(\), owned here by \S+ \(a role madv_rolemaker can't act as\)\. This matters only to a migration that uses one of them, which fails in a shadow database\.$");
+        if made {
+            assert_has!(said.clone(), r"(?m)^    reylo run (--url <url> )?'grant reylo_platform to madv_rolemaker( with set true)?'$");
+        } else {
+            assert_has!(said.clone(), r"(?m)^  To let shadow databases make them as a role of their own:\n    reylo run 'create role reylo_platform nologin' 'grant reylo_platform to madv_rolemaker( with set true)?'$");
+        }
+        // Shadows made on shadow_url's server, as its role, which may create no role: the target's role
+        // is the one that can't act as the owner, the grant names the shadows' role, and the command
+        // runs on their server as a role that may.
         let shadowed = Options { shadow_url: Some(as_role(&p.url, "madv_hosted")), ..p.opts() };
         let mut out = Vec::new();
         let _ = reylo_migrate::dry_run(&shadowed, &mut |l: &str| out.push(l.to_string())).await.unwrap_or_else(|e| panic!("dry run: {e}"));
-        assert_has!(out.join("\n"), r"create a role reylo_platform on their server and grant it to madv_hosted, the role they are made as");
+        assert_has!(out.join("\n"), r"\(a role madv_rolemaker can't act as\)\.");
+        let create = if made { "" } else { "'create role reylo_platform nologin' " };
+        assert_has!(out.join("\n"), &format!(r"(?m)^    reylo run --url <shadow_url> {create}'grant reylo_platform to madv_hosted( with set true)?'$"));
+        // Shadows on a server where no new database can be made to see what one holds: the note says
+        // so, and why, rather than that they leave everything out.
+        let unknown = Options { shadow_url: Some(as_role(&p.url, "madv_nocreatedb")), ..p.opts() };
+        let mut out = Vec::new();
+        let _ = reylo_migrate::dry_run(&unknown, &mut |l: &str| out.push(l.to_string())).await;
+        assert_has!(out.join("\n"), r"\(a role madv_rolemaker can't act as\), unless every new database on the shadow server has them: none could be made and read to check \(.*permission denied to create database.*\)");
         assert_eq!(roles(&p).await, before, "a run made or granted a role");
+        // The command it gave, run as it says: the shadows then make the platform's objects, and no
+        // command says they leave anything out.
+        let line = said.lines().find(|l| l.trim_start().starts_with("reylo run ")).unwrap_or_else(|| panic!("no fix in:\n{said}")).trim().to_string();
+        let words: Vec<String> = regex::Regex::new(r"'((?:[^']|'\\'')*)'").unwrap().captures_iter(&line).map(|c| c[1].replace("'\\''", "'")).collect();
+        let items: Vec<(String, String)> = words.iter().map(|w| (w.clone(), w.clone())).collect();
+        // As the role it says: this one, where it may run it itself, else a role that may.
+        let url = if line.contains("--url") { admin.clone() } else { p.url.clone() };
+        assert_eq!(p.run(async |o, log| reylo_migrate::run_sql(&Options { url: url.clone(), ..o.clone() }, &items, log).await).await, 0, "{}", p.peek());
+        p.output();
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("Shadow databases"));
+        // Shadows made as a role that may take on reylo_platform, on a server where no new database
+        // can be made to see what one holds: what no role of theirs makes is unknown, and the note
+        // says so, and why.
+        let sql = |s: &str| vec![(s.to_string(), s.to_string())];
+        let as_admin = Options { url: admin.clone(), ..p.opts() };
+        assert_eq!(p.run(async |_, log| reylo_migrate::run_sql(&as_admin, &sql("grant reylo_platform to madv_nocreatedb"), log).await).await, 0, "{}", p.peek());
+        let mut out = Vec::new();
+        let _ = reylo_migrate::dry_run(&unknown, &mut |l: &str| out.push(l.to_string())).await;
+        let _ = p.run(async |_, log| reylo_migrate::run_sql(&as_admin, &sql("revoke reylo_platform from madv_nocreatedb"), log).await).await;
+        assert_has!(
+            out.join("\n"),
+            r"Shadow databases may leave out the schema timescale_functions or what is in it, owned here by \S+ \(a role madv_rolemaker can't act as\), that only a superuser can give them\. Reylo couldn't check: no new database could be made and read on the shadow server \(.*permission denied to create database.*\)\."
+        );
     }
 
     /// The application's tables, made by a superuser on a database that a role that is no superuser
