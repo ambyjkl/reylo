@@ -2,6 +2,7 @@ import { AgentPrompt, CodeBlockTabsTrigger, docsMdxComponents } from 'darjeeling
 import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
 import { DIALECT_BADGES, type DialectName } from '@/lib/dialects';
+import type { LanguageName } from '@/lib/languages';
 import { CompareTable } from './compare-table';
 import { Completion } from './completion';
 import { Dialect, DialectRule, DialectSwitch, DialectTabs } from './dialect-tabs';
@@ -77,8 +78,8 @@ export function getMDXComponents(components?: MDXComponents) {
     LanguageSwitch,
     LanguagePanels,
     LanguagePanel,
-    // The click-through inference examples card at the foot of the docs intro (components/inference-examples.tsx).
-    InferenceExamples: () => <InferenceExamples docs />,
+    // The click-through inference examples card on /docs Intro and /docs/typescript/inference (components/inference-examples.tsx).
+    InferenceExamples: (props: { language?: LanguageName }) => <InferenceExamples docs {...props} />,
     // The vertical stepper on /migrate (components/steps.tsx).
     Steps,
     Step,

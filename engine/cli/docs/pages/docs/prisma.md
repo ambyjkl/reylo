@@ -203,7 +203,7 @@ Cast `count(*)` to `::int` for a `number` instead of a `bigint`. For a display `
 
 ### Dynamic filters and text search
 
-Pass optional `where` filters as one typed JSON parameter ([Dynamic filtering](https://reylo.dev/docs/typescript#dynamic-queries)). Unlike Prisma's `startsWith`, Postgres's `starts_with()` treats `_` and `%` literally instead of as wildcards:
+Pass optional `where` filters as one typed JSON parameter ([Dynamic filtering](https://reylo.dev/docs/typescript/dynamic-queries)). Unlike Prisma's `startsWith`, Postgres's `starts_with()` treats `_` and `%` literally instead of as wildcards:
 
 **Prisma**:
 
@@ -286,7 +286,7 @@ returning u.id, u.name, u.email
 } | null
 ```
 
-For one optional field, use [a nullable parameter](https://reylo.dev/docs/typescript#nullable-parameters) with `coalesce(:name::nullable(text), name)`. For `createMany` or batched upserts, unpack a JSON array with `jsonb_to_recordset()` for [bulk inserts](https://reylo.dev/docs?example=bulk-inserts#inference).
+For one optional field, use [a nullable parameter](https://reylo.dev/docs/typescript/inference#nullable-parameters) with `coalesce(:name::nullable(text), name)`. For `createMany` or batched upserts, unpack a JSON array with `jsonb_to_recordset()` for [bulk inserts](https://reylo.dev/docs?example=bulk-inserts#inference).
 
 ### Quick reference
 
@@ -301,8 +301,8 @@ Other Prisma Client patterns and their SQL equivalents:
 | `updateMany` filling empty columns | `set c = coalesce(c, :new) where c is null` ([Recipes](https://reylo.dev/docs/postgres#recipes)) |
 | `deleteMany` with a relation filter | `delete … using` the related table |
 | Shared filter object (`{ not: "draft" }`) | Repeat the condition in each query, or create a view |
-| Catching `P2002` or `P2034` | [`.try()`](https://reylo.dev/docs/typescript#try) and the error's `code` |
-| `$transaction` | A transaction of your driver ([`.run()`](https://reylo.dev/docs/typescript#run)); no `timeout`/`maxWait` equivalent |
+| Catching `P2002` or `P2034` | [`.try()`](https://reylo.dev/docs/typescript/api#try) and the error's `code` |
+| `$transaction` | A transaction of your driver ([`.run()`](https://reylo.dev/docs/typescript/api#run)); no `timeout`/`maxWait` equivalent |
 | `$Enums.X` and model types | `import type { Row, Params } from "./query.sql"` ([enum labels recipe](https://reylo.dev/docs/postgres#recipes)) |
 | `omit` on the client | Name columns explicitly instead of `select *` |
 | `${json}::jsonb` serialized text | `:json::text::jsonb` ([What a parameter takes](https://reylo.dev/docs/postgres#what-a-parameter-takes)) |
@@ -500,7 +500,7 @@ Both the type check and Reylo Migrate read [`direct_url`](https://reylo.dev/docs
 direct_url: ${DATABASE_URL_UNPOOLED}
 ```
 
-With Prisma Migrate on a [build-before-migrate host](https://reylo.dev/docs/deployment#build-before-migrate), migrate a temporary database and point `direct_url` at it. Because built queries keep the types they compiled against, add new columns before dropping or retyping old ones. On Postgres, a retyped column triggers a `REYLO_COLUMN_RETYPED` warning and sets `changed` on [`reylo:query`](https://reylo.dev/docs/typescript#schema-drift).
+With Prisma Migrate on a [build-before-migrate host](https://reylo.dev/docs/deployment#build-before-migrate), migrate a temporary database and point `direct_url` at it. Because built queries keep the types they compiled against, add new columns before dropping or retyping old ones. On Postgres, a retyped column triggers a `REYLO_COLUMN_RETYPED` warning and sets `changed` on [`reylo:query`](https://reylo.dev/docs/typescript/observability#schema-drift).
 
 ## Subtle differences
 
@@ -514,4 +514,4 @@ TypeScript can't catch these runtime differences, so audit converted code for ea
 | Sorting an enum column | An enum sorts by declaration order, while `::text` sorts alphabetically. Keep or add `::text` intentionally |
 | Truthy check on array results | Writing `if (!rows)` on `Row[]` compiles and is always false. Check `rows.length === 0` or enable `no-unnecessary-condition` |
 | `Promise.all()` in a transaction | Where Prisma queued parallel calls, `pg` warns on concurrent queries on one client (`pg` 9 refuses them). Combine into one statement or `await` in turn |
-| Catching database errors | Prisma throws `PrismaClientKnownRequestError` with codes like `"P2002"`, while `.run()` throws the driver's own error (such as `"23505"` on `pg`). Checks for `PrismaClientKnownRequestError` or `"P2002"` stop matching; inspect the driver error directly or use [`.try()`](https://reylo.dev/docs/typescript#try) for uniform error fields |
+| Catching database errors | Prisma throws `PrismaClientKnownRequestError` with codes like `"P2002"`, while `.run()` throws the driver's own error (such as `"23505"` on `pg`). Checks for `PrismaClientKnownRequestError` or `"P2002"` stop matching; inspect the driver error directly or use [`.try()`](https://reylo.dev/docs/typescript/api#try) for uniform error fields |
