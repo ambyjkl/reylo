@@ -74,7 +74,7 @@ One demo, with its own database:
 DATABASE_URL=postgres://postgres@127.0.0.1:25432/rust_demo cargo run -p demo-reylo --features live
 ```
 
-Where the database cannot be reached (the server down, the file gone) or no URL is set, the macro reads the analysis `reylo/.cache/` holds, so a crate built once builds again offline.
+Where no URL is set, the macro reads the statement's newest entry in `reylo/.cache/`. Where a Postgres or MySQL URL cannot connect, it reads only entries cached for that same server; a missing SQLite file falls back to any cached entry. A reachable database always answers live.
 
 Cargo can reuse old types after changing `DATABASE_URL`, `.env` or `REYLO_CONFIG`. The same holds for editing the selected project file or changing the schema by hand. Clean the affected package with the same profile, `--target` and `--target-dir`. Match any `build.build-dir` or `CARGO_BUILD_BUILD_DIR` setting too. Then rebuild with the same features:
 

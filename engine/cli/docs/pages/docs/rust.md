@@ -437,9 +437,13 @@ error[E0560]: struct `Params` has no field named `user_id`
 
 ### Offline builds
 
-Each analyzed statement is cached in `reylo/.cache/`.
+Each analyzed statement is cached in `reylo/.cache/` ([offline builds](https://reylo.dev/docs/deployment#offline-builds)). How the macro reads that cache depends on your database URL:
 
-When `DATABASE_URL` is unset or unreachable, the macro reads from that cache so rebuilds succeed offline. Because `reylo/.cache/` is ignored by git by default, CI or container builds without a database have two options:
+- **No URL set:** With no `direct_url` or `DATABASE_URL`, the macro reads the statement's newest cached entry from any database.
+- **Unreachable database:** A Postgres or MySQL URL reads only entries cached for that same server. A missing SQLite file falls back to the newest cached entry from any path.
+- **Reachable database:** A live database always answers directly and never falls back to `reylo/.cache/`.
+
+Because `reylo/.cache/` is ignored by git by default, CI or container builds without a database have two options:
 
 - Commit `reylo/.cache/` after building against your dev database. The `reylo analyze` command only scans `.sql` files, not inline macros.
 - Move inline statements into `.sql` files, replace the `#[reylo::sql]` calls with modules from [`reylo generate:rust-sqlx`](https://reylo.dev/docs/rust#codegen), and commit both the `.sql` files and `src/queries.rs`. The generated file checks each `.sql` file at compile time with `include_str!`.
