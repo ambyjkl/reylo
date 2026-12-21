@@ -337,6 +337,13 @@ struct Named {
     fallback: String,
 }
 
+struct Composite {
+    ident: Ident,
+    serialize: bool,
+    /// Take the field declarations once, if a structured parameter needs a wire serializer.
+    wire_fields: Option<Vec<(String, Ident, TokenStream2)>>,
+}
+
 /// A Postgres enum type a generated file declares once, in its schema's module, for every query
 /// of the file that reads or binds it.
 pub struct SharedEnum {
@@ -394,8 +401,8 @@ pub struct Types {
     shared_enums: Vec<SharedEnum>,
     /// Each enum already written, by its type (`type:public.mood`) or its values (`list:…`).
     enums: HashMap<String, EnumRef>,
-    /// Each Postgres composite struct already written, by `(label, fields)` → `(stand_in, serializable)`.
-    composites: HashMap<String, (Ident, bool)>,
+    /// Each Postgres composite already written, keyed by its label and fields.
+    composites: HashMap<String, Composite>,
     /// Each generated hidden Postgres codec wrapper already written, by key → wrapper ident.
     codec_wrappers: HashMap<String, Ident>,
     named: Vec<Named>,
@@ -979,13 +986,17 @@ impl Types {
         reference
     }
 
+    fn composite_key(t: &Type, s: &reylo_engine_core::types::StructType) -> String {
+        format!("{:?}\0{}", t.label, serde_json::to_string(s).unwrap_or_default())
+    }
+
     /// A Postgres composite type, table row, or anonymous `ROW(…)` record as a generated Rust
     /// struct implementing sqlx's `Type`, `PgHasArrayType`, `Decode`, `Encode`, and `PgBinary`.
     fn pg_composite(&mut self, t: &Type, s: &reylo_engine_core::types::StructType, label: &str) -> syn::Result<Ident> {
-        let key = format!("{:?}\0{}", t.label, serde_json::to_string(s).unwrap_or_default());
-        if let Some((ident, ser)) = self.composites.get(&key) {
-            self.serialize &= *ser;
-            return Ok(ident.clone());
+        let key = Self::composite_key(t, s);
+        if let Some(composite) = self.composites.get(&key) {
+            self.serialize &= composite.serialize;
+            return Ok(composite.ident.clone());
         }
         if let Some(p) = s.patterns.first() {
             return Err(syn::Error::new(self.span, format!("{label} has a pattern field {:?}, which no Rust struct field names", p.pattern)));
@@ -1171,7 +1182,7 @@ impl Types {
                 }
             }
         });
-        self.composites.insert(key, (ident.clone(), comp_serialize));
+        self.composites.insert(key, Composite { ident: ident.clone(), serialize: comp_serialize, wire_fields: Some(decl_fields) });
         Ok(ident)
     }
 
@@ -1444,15 +1455,7 @@ impl Types {
                 shape.ty()
             };
             let key = &f.name;
-            let wire = self.field_wire(field_ty);
-            let mut attrs = vec![quote!(rename = #key)];
-            if omit {
-                attrs.push(quote!(skip_serializing_if = "::core::option::Option::is_none"));
-            }
-            if let Some(path) = wire {
-                attrs.push(quote!(serialize_with = #path));
-            }
-            fields.push(quote!(#[serde(#(#attrs),*)] pub #field: #ty));
+            fields.push(self.wire_field(field_ty, key, &field, &ty, omit));
         }
         let base = names::type_name(label);
         let ident = self.name(base.clone(), format!("{base}Input"));
@@ -1462,6 +1465,40 @@ impl Types {
             pub struct #ident { #(#fields,)* }
         ));
         Ok(ident)
+    }
+
+    fn wire_field(&mut self, t: &Type, key: &str, field: &Ident, ty: &TokenStream2, omit: bool) -> TokenStream2 {
+        let mut attrs = vec![quote!(rename = #key)];
+        if omit {
+            attrs.push(quote!(skip_serializing_if = "::core::option::Option::is_none"));
+        }
+        if let Some(path) = self.field_wire(t) {
+            attrs.push(quote!(serialize_with = #path));
+        }
+        quote!(#[serde(#(#attrs),*)] pub #field: #ty)
+    }
+
+    /// A composite can double as a result column. A remote derive applies the same field
+    /// serializers as a top-level row without changing the composite's ordinary JSON.
+    fn pg_composite_wire(&mut self, t: &Type, s: &reylo_engine_core::types::StructType) -> bool {
+        let Some(composite) = self.composites.get_mut(&Self::composite_key(t, s)) else { return false };
+        let Some(decls) = composite.wire_fields.take() else { return true };
+        let ident = composite.ident.clone();
+        let fields = s.fields.iter().zip(decls)
+            .map(|(f, (key, field, ty))| self.wire_field(&f.ty, &key, &field, &ty, false))
+            .collect::<Vec<_>>();
+        self.items.push(quote! {
+            impl ::reylo::__private::Wire<::reylo::__private::PgWire> for #ident {
+                fn serialize_wire<__ReyloSerializer: ::reylo::serde::Serializer>(&self, serializer: __ReyloSerializer) -> ::core::result::Result<__ReyloSerializer::Ok, __ReyloSerializer::Error> {
+                    type __ReyloComposite = #ident;
+                    #[derive(::reylo::serde::Serialize)]
+                    #[serde(crate = "::reylo::serde", remote = "__ReyloComposite")]
+                    struct __ReyloFields { #(#fields,)* }
+                    __ReyloFields::serialize(self, serializer)
+                }
+            }
+        });
+        true
     }
 
     /// The `serialize_with` function a field of a `::row`/`::rows` struct needs so its JSON matches
@@ -1519,6 +1556,7 @@ impl Types {
                     }
                 }
                 let needs = match &t.kind {
+                    Kind::Struct(s) => self.pg_composite_wire(t, s),
                     Kind::Bytes(_) => name.is_empty() || name == "bytea",
                     Kind::Float(_) | Kind::Decimal(_) | Kind::Date(_) | Kind::Time(_) | Kind::DateTime(_) | Kind::Instant(_) | Kind::Duration(_) | Kind::Range(_) => true,
                     Kind::Integer(i) => i.bits == Some(32) && i.unsigned && name == "oid",
