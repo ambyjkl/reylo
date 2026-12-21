@@ -110,6 +110,40 @@ pub enum Mood {}
 #[derive(Debug, PartialEq)]
 pub enum Publication {}
 
+/// The crate's reflected enum for a text parameter a WHERE compares with the column, bound as its label.
+#[reylo::sql("select id from posts where status = :status order by id")]
+pub mod posts_by_publication {
+    pub struct Params {
+        pub status: crate::queries::Publication,
+    }
+}
+
+/// The same for an array of text: each enum bound as its label.
+#[reylo::sql("select id from posts where status = any(:statuses) order by id")]
+pub mod posts_by_publications {
+    pub struct Params {
+        pub statuses: Vec<crate::queries::Publication>,
+    }
+}
+
+// A query enum with a conversion of its own: the codes, not the labels, are bound as text.
+impl From<post_statuses::Status> for String {
+    fn from(status: post_statuses::Status) -> Self {
+        match status {
+            post_statuses::Status::Draft => "D".into(),
+            post_statuses::Status::Published => "P".into(),
+        }
+    }
+}
+
+#[reylo::sql("select :status::text as code, :statuses::text[] as codes")]
+pub mod publication_codes {
+    pub struct Params {
+        pub status: crate::queries::post_statuses::Status,
+        pub statuses: Vec<crate::queries::post_statuses::Status>,
+    }
+}
+
 /// The crate's own struct as the whole row: the mood cast to the crate's enum.
 #[derive(Debug)]
 pub struct UserMood {

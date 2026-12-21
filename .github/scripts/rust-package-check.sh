@@ -100,6 +100,9 @@ migrations() {
 # run, then the status, as `reylo migrate deploy` and `reylo migrate status` would.
 migrate_main() {
   cat <<EOF
+    // The macro and build script need insertion order, but the app still gets sorted JSON keys.
+    let object = reylo::serde_json::json!({"z": 1, "a": 2});
+    assert_eq!(object.to_string(), r#"{"a":2,"z":1}"#);
     let fresh = sqlx::${1}::connect(&std::env::var("MIGRATE_URL").expect("MIGRATE_URL")).await?;
     let ran = reylo::migrate!().run(&fresh).await?;
     assert_eq!(ran, ["20260101000000_notes.sql", "20260102000000_hello.sql"]);
@@ -203,6 +206,13 @@ psql "$pg" -v ON_ERROR_STOP=1 -q -c 'drop database if exists reylo_fresh' -c 'cr
 psql "$server/reylo_fresh" -v ON_ERROR_STOP=1 -q -f "$project/schema.sql"
 echo '::group::a new project on sqlx 0.9, built from the packages and run'
 (cd "$project" && DATABASE_URL="$server/reylo_fresh" MIGRATE_URL="$server/reylo_fresh_migrate" cargo run -q)
+# An offline checkout needs only the query entries, not the rest of the ignored cache.
+offline="$projects/offline"
+mkdir -p "$offline/reylo/.cache/queries"
+cp -R "$project"/{Cargo.toml,Cargo.lock,src,queries,build.rs} "$offline/"
+cp -R "$project/reylo/migrations" "$offline/reylo/"
+cp "$project"/reylo/.cache/queries/*.json "$offline/reylo/.cache/queries/"
+(cd "$offline" && SQLX_OFFLINE=true DATABASE_URL="$pg" cargo build -q --locked)
 echo '::endgroup::'
 
 # --- sqlx 0.8 on Postgres: a borrowed parameter's stream, an enum bound, an exact numeric, a vector -
@@ -327,7 +337,7 @@ $(migrate_main PgPool)
     .await?;
     assert_eq!(changed, 1);
     assert_eq!(domain_arrays::Query.run(&mut *tx).await?.expect("a row"), a);
-    // Structured parameters (`::rows`) work on sqlx 0.8 even without sqlx's `json` feature enabled.
+    // Structured parameters (\`::rows\`) work on sqlx 0.8 even without sqlx's \`json\` feature enabled.
     let added = insert_items::Query {
         items: vec![insert_items::Item { id: 10, name: "c".into(), status: "draft".into(), price: Some("9.99".parse()?) }],
     }

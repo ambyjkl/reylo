@@ -275,16 +275,15 @@ pub(crate) fn reflect(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// An item that reads `REYLO_ANALYSIS_KEY`, which `reylo migrate deploy --dry-run -- <command>` sets
-/// anew for each run's shadow, so that rustc compiles the crate again, and the macro reads the
-/// database again, when a build moves onto a shadow, off one, or onto another. Changing the live
-/// requirement must also invalidate an offline expansion. Cargo tracks only variables the expanded
-/// code names, not ones the macro reads itself. Neither value holds the database URL.
+/// Items that read `REYLO_ANALYSIS_KEY`, which `reylo migrate deploy --dry-run -- <command>` sets
+/// anew for each run's shadow, and the variables that require a live or an offline build, so rustc
+/// compiles the crate again, and the macro reads the database or the cache again, when a build moves
+/// onto a shadow, off one, or onto another, or offline or back. Cargo tracks no variable a macro
+/// reads itself; it tracks one the expanded code names. None holds a URL, so no credential reaches
+/// Cargo's records.
 fn analysis_key() -> TokenStream2 {
-    quote! {
-        const _: ::core::option::Option<&str> = ::core::option_env!("REYLO_ANALYSIS_KEY");
-        const _: ::core::option::Option<&str> = ::core::option_env!("REYLO_REQUIRE_LIVE");
-    }
+    let names = reylo_build::analysis::BUILD_ENV;
+    quote! { #(const _: ::core::option::Option<&str> = ::core::option_env!(#names);)* }
 }
 
 /// What the database says of a statement written to read what a `reflect` names.
