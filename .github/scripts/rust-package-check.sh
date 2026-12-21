@@ -365,14 +365,15 @@ echo '::endgroup::'
 project="$projects/fresh-sqlx08-mysql"
 mkdir -p "$project/src"
 manifest fresh-sqlx08-mysql '[dependencies]
-reylo = { version = "='"$version"'", default-features = false, features = ["sqlx_0_8", "mysql", "macros", "migrate"] }
-sqlx = { version = "0.8", default-features = false, features = ["mysql", "runtime-tokio"] }
+reylo = { version = "='"$version"'", default-features = false, features = ["sqlx_0_8", "mysql", "macros", "migrate", "jiff"] }
+sqlx = { version = "0.8", default-features = false, features = ["mysql", "runtime-tokio", "time"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }' > "$project/Cargo.toml"
 cat > "$project/schema.sql" <<'EOF'
 create table words (id int primary key, word varchar(20) collate utf8mb4_bin not null);
 insert into words values (1, 'Hello');
-create table spots (id int primary key, pin point not null);
-insert into spots values (1, ST_GeomFromText('POINT(1 2)'));
+create table spots (id int primary key, pin point not null, seen datetime(6) not null);
+insert into spots values (1, ST_GeomFromText('POINT(1 2)'), '2000-01-01 00:00:00');
 EOF
 migrations "$project" 'varchar(20)'
 cat > "$project/src/main.rs" <<EOF
@@ -382,10 +383,10 @@ mod word {}
 #[reylo::sql("insert into words :words::rows(id int not null, word varchar(20) not null)")]
 mod insert_words {}
 
-#[reylo::sql("select pin from spots where id = 1")]
+#[reylo::sql("select pin, seen from spots where id = 1")]
 mod get_spot {}
 
-#[reylo::sql("update spots set pin = :pin where id = 1")]
+#[reylo::sql("update spots set pin = :pin, seen = :seen where id = 1")]
 mod set_spot {}
 
 #[tokio::main]
@@ -401,8 +402,10 @@ $(migrate_main MySqlPool)
     let stored: String = word::Query { id: 2 }.run(&mut *tx).await?.expect("world").word;
     let pin: Vec<u8> = get_spot::Query.run(&mut *tx).await?.expect("spot").pin;
     assert_eq!(pin.len(), 25);
-    assert_eq!(set_spot::Query { pin: pin.clone() }.run(&mut *tx).await?, 1);
-    assert_eq!(get_spot::Query.run(&mut *tx).await?.expect("spot").pin, pin);
+    let seen: jiff::civil::DateTime = "1999-12-31T23:59:59.123456".parse()?;
+    assert_eq!(set_spot::Query { pin: pin.clone(), seen }.run(&mut *tx).await?, 1);
+    let spot = get_spot::Query.run(&mut *tx).await?.expect("spot");
+    assert_eq!((spot.pin, spot.seen), (pin, seen));
     tx.rollback().await?;
     assert_eq!((added, stored.as_str()), (1, "World"));
     println!("a project on sqlx 0.8 built Reylo from its packages, ran its MySQL queries and migrated a database");
@@ -431,7 +434,8 @@ manifest fresh-codegen-generator '[dependencies]
 reylo-build = "='"$version"'"' > "$generator/Cargo.toml"
 cat > "$generator/src/main.rs" <<'EOF'
 fn main() {
-    reylo_build::generate::rust_sqlx().input("queries").out("src/queries.rs").run().expect("the modules");
+    let out = std::env::args().nth(1).unwrap_or_else(|| "src/queries.rs".into());
+    reylo_build::generate::rust_sqlx().input("queries").out(out).run().expect("the modules");
 }
 EOF
 cat > "$project/schema.sql" <<'EOF'
@@ -487,12 +491,84 @@ echo '::group::a new project on the modules a generator wrote, with the macros o
   done
   # No database or type feature may silently turn the query macros back on.
   packages=$(graph --features "$runtime_features")
+  require jiff
   require sqlx-mysql
   require sqlx-sqlite
   for dep in reylo-macros reylo-migrate reylo-build reylo-engine reylo-engine-core reylo-sql; do forbid "$dep"; done
   packages=$(graph --features "$runtime_features,migrate")
+  require jiff
   require reylo-macros
   forbid reylo-build
   for dep in reylo-engine-postgres reylo-engine-mysql reylo-engine-sqlite; do forbid "$dep"; done
+
+  # With an unrelated Cargo config and no lockfile, a platform-specific driver
+  # must not block a timestamp query, nor may a dev feature change the app.
+  mkdir -p tests/queries .cargo
+  echo 'select now() as at' > queries/event.sql
+  export DATABASE_URL="$server/reylo_fresh_codegen"
+  mv Cargo.lock previous.lock
+  mv Cargo.toml original.toml
+  printf '%s\n' '[build]' 'jobs = 2' > .cargo/config.toml
+  manifest fresh-codegen '[dependencies]
+reylo = { version = "='"$version"'", default-features = false, features = ["sqlx_0_9", "postgres", "chrono"] }' > Cargo.toml
+  cat >> Cargo.toml <<EOF
+[target.'cfg(windows)'.dependencies]
+reylo = { version = "=$version", default-features = false, features = ["mysql"] }
+EOF
+  env -u CARGO_BUILD_TARGET "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" src/app.rs
+  grep -q 'chrono::DateTime' src/app.rs
+  cat >> Cargo.toml <<EOF
+[target.'cfg(windows)'.dev-dependencies]
+reylo = { version = "=$version", default-features = false, features = ["jiff"] }
+EOF
+  env -u CARGO_BUILD_TARGET "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" src/app.rs
+  grep -q 'chrono::DateTime' src/app.rs
+  if env -u CARGO_BUILD_TARGET "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" tests/varies.rs 2> diagnostic; then exit 1; fi
+  grep -q 'CARGO_BUILD_TARGET' diagnostic
+  test ! -e Cargo.lock
+  mv original.toml Cargo.toml
+
+  # The root crate has chrono in tests and jiff on Windows. Its workspace's default
+  # member uses jiff everywhere. Generate for the root, with the target set only in
+  # Cargo's config and the output reached through a parent.
+  cat >> Cargo.toml <<EOF
+[workspace]
+members = ["other"]
+default-members = ["other"]
+[dev-dependencies]
+reylo = { version = "=$version", default-features = false, features = ["chrono"] }
+[target.'cfg(windows)'.dependencies]
+reylo = { version = "=$version", default-features = false, features = ["jiff"] }
+EOF
+  mkdir -p other/src
+  touch other/src/lib.rs
+  cat > other/Cargo.toml <<EOF
+[package]
+name = "other"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+reylo = { version = "=$version", default-features = false, features = ["sqlx_0_9", "postgres", "jiff"] }
+EOF
+  # With no lockfile, the generator must not silently use the host in place of
+  # Cargo's configured target. The explicit target works before a first fetch.
+  printf '%s\n' '[build]' 'target = "x86_64-pc-windows-msvc"' > .cargo/config.toml
+  if env -u CARGO_BUILD_TARGET "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" src/windows.rs 2> diagnostic; then exit 1; fi
+  grep -q 'CARGO_BUILD_TARGET' diagnostic
+  test ! -e src/windows.rs
+  CARGO_BUILD_TARGET=x86_64-pc-windows-msvc "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" src/windows.rs
+  grep -q 'jiff::Timestamp' src/windows.rs
+  test ! -e Cargo.lock
+  mv .cargo/config.toml windows.toml
+  cargo generate-lockfile -q
+  cargo tree --locked --edges normal --depth 1
+  "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" src/../tests/queries/mod.rs
+  grep -q 'chrono::DateTime' tests/queries/mod.rs
+  echo 'mod queries;' > tests/check.rs
+  cargo test -q --locked -p fresh-codegen --test check
+  mv windows.toml .cargo/config.toml
+  cargo tree --locked -p fresh-codegen --edges normal --depth 1
+  "$CARGO_TARGET_DIR/debug/fresh-codegen-generator" tests/../src/queries.rs
+  grep -q 'jiff::Timestamp' src/queries.rs
 )
 echo '::endgroup::'
