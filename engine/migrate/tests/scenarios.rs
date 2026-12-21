@@ -43,6 +43,9 @@ struct P {
     server: Option<Sqld>,
     /// What the project file's `migrate.exclude` leaves out.
     exclude: reylo_engine_core::config::Exclude,
+    /// The CLI checks, where a scenario exercises them: project and next-command exceptions.
+    rules: Option<Vec<String>>,
+    allow: bool,
     /// Its hold of [`SERVER`], for the rest of the scenario.
     holds: Option<Box<dyn Send>>,
 }
@@ -210,7 +213,7 @@ impl P {
             Dialect::Sqlite => Types { id: "integer primary key", text: "text", int: "integer" },
             Dialect::Sqlserver => Types { id: "bigint identity(1, 1) primary key", text: "nvarchar(200)", int: "bigint" },
         };
-        Some(P { d, dir, url, name, lines: vec![], t, strict: false, server: None, exclude: Default::default(), holds: None })
+        Some(P { d, dir, url, name, lines: vec![], t, strict: false, server: None, exclude: Default::default(), rules: None, allow: false, holds: None })
     }
 
     /// A project and, fresh, the one database pg_cron makes itself in: the one `cron.database_name`
@@ -264,7 +267,7 @@ impl P {
             Dialect::Sqlite => (format!("sqlite:{}", dir.join("dev.db").display()), None),
             _ => (p.url.clone(), None),
         };
-        P { d: p.d, dir, url, name: p.name.clone(), lines: vec![], t, strict: p.strict, server, exclude: p.exclude.clone(), holds: None }
+        P { d: p.d, dir, url, name: p.name.clone(), lines: vec![], t, strict: p.strict, server, exclude: p.exclude.clone(), rules: p.rules.clone(), allow: false, holds: None }
     }
 
     fn opts(&self) -> Options {
@@ -297,7 +300,13 @@ impl P {
         // build gives each await of it in a scenario a stack slot of its own, so a long scenario's
         // frame outgrew the test thread's 2 MiB.
         let exclude = opts.exclude.clone();
-        let code = Box::pin(reylo_migrate::exclude::scope(exclude, f(&opts, &mut |l: &str| lines.push(l.to_string())))).await.unwrap_or_else(|e| panic!("refused to start: {e}"));
+        let mut log = |l: &str| lines.push(l.to_string());
+        let run = Box::pin(reylo_migrate::exclude::scope(exclude, f(&opts, &mut log)));
+        let result = match &self.rules {
+            Some(project) => reylo_migrate::with_schema_rules(Some(project.clone()), std::mem::take(&mut self.allow), None, run).await,
+            None => run.await,
+        };
+        let code = result.unwrap_or_else(|e| panic!("refused to start: {e}"));
         self.lines = lines;
         code
     }
@@ -415,6 +424,11 @@ impl P {
 
     async fn status(&mut self) -> i32 {
         self.run(async |o, log| reylo_migrate::status(o, log).await).await
+    }
+
+    /// Holds the scenario to every schema rule, as a project with no `migrate.allow` is.
+    fn held_to_every_rule(&mut self) {
+        self.rules = Some(vec![]);
     }
 
     fn file(&self, name: &str, sql: &str) {
@@ -598,6 +612,10 @@ macro_rules! for_each_dialect {
 }
 
 for_each_dialect!(
+    a_change_that_breaks_a_schema_rule_is_refused_until_allowed,
+    schema_rules_follow_the_finding_not_the_name,
+    schema_rules_follow_columns_and_foreign_keys,
+    a_redundant_index_follows_the_key_not_the_index_name,
     dev_that_fails_on_a_locked_migration_keeps_the_lock,
     dev_that_fails_on_a_draft_locks_the_drafts_that_ran,
     the_undo_of_a_change_by_hand_leaves_what_db_push_made,
@@ -5088,9 +5106,24 @@ on!(
     deploy_analyzes_a_retyped_column_under_forced_row_security,
 );
 on!(Mysql, a_migration_that_names_a_database_is_refused);
+on!(Postgres, postgres_rules_refuse_int_keys_and_unindexed_foreign_keys_but_warn_on_types);
+on!(Postgres, schema_rules_warn_on_types_and_follow_schema_moves, schema_rules_follow_columns_by_their_not_null_names);
+on!(Postgres, postgres_foreign_key_indexes);
+on!(Mysql, mysql_rules_refuse_int_keys);
+on!(Sqlite, sqlite_rules_refuse_unindexed_foreign_keys, sqlite_foreign_key_indexes);
+on!(Sqlserver, sqlserver_rules_refuse_int_keys_and_unindexed_foreign_keys, sqlserver_foreign_key_indexes);
+on!(Sqlserver, schema_rules_skip_temporal_history);
+on!(Postgres, retargeted_foreign_key, duplicate_expressions, duplicate_index_beside_a_unique_key);
+on!(Sqlite, sqlite_rowid_lookup, forward_foreign_key);
+
+mod on_sqlite {
+    use super::*;
+    on!(Sqlite, retargeted_foreign_key, duplicate_expressions);
+}
 
 mod on_sqlserver {
     use super::*;
+    on!(Sqlserver, retargeted_foreign_key);
     on!(Sqlserver, deploy_waits_out_a_lock_another_session_holds);
     on!(Sqlserver, a_role_that_cannot_create_databases_is_told_of_shadow_url);
 }
@@ -5155,6 +5188,8 @@ mod on_mysql {
 on!(Sqlite, a_rebuild_keeps_every_row_where_foreign_keys_are_on, a_rebuild_keeps_tables_that_reference_each_other, libsqls_own_sql_migrates, a_libsql_history_replays_on_a_branch_without_it, a_table_renamed_keeps_its_rows_key_and_counter, a_turso_engines_own_tables_are_tursos);
 mod on_turso {
     use super::*;
+    on!(Turso, retargeted_foreign_key, duplicate_expressions, forward_foreign_key);
+    on!(Turso, sqlite_foreign_key_indexes);
     on!(Turso, a_virtual_tables_own_tables_are_not_in_the_dump, an_external_content_index_is_rebuilt_from_its_rows, a_rebuild_keeps_every_row_where_foreign_keys_are_on, a_rebuild_keeps_tables_that_reference_each_other, a_vector_indexs_own_tables_are_libsqls, libsqls_own_sql_migrates, a_libsql_history_replays_on_a_branch_without_it);
 }
 on!(Mysql, a_failure_that_leaves_part_of_itself_is_seen_by_the_next_deploy);
@@ -6374,6 +6409,12 @@ async fn a_mysql_change_that_copies_its_table_is_refused_until_blocking() {
         p.output();
         assert_eq!(p.run(async |o, log| reylo_migrate::create(o, name, &Default::default(), log).await).await, 1, "{name}: {}", p.peek());
         assert_has!(p.output(), &format!(r"✗ This migration {what}\n[^✗]*Allow blocking writes if the table is small:\n    reylo migrate new {name} --blocking"));
+        if name == "widen_n" {
+            p.held_to_every_rule();
+            p.allow = true;
+            assert_eq!(p.run(async |o, log| reylo_migrate::create(o, name, &Default::default(), log).await).await, 1, "{}", p.peek());
+            assert_has!(p.output(), r"✗ This migration rewrites users[\s\S]*--blocking[\s\S]*--allow");
+        }
         assert!(p.files().iter().all(|f| !f.contains(name)), "{name}: nothing is written");
         assert_eq!(p.run(async |o, log| reylo_migrate::create(o, name, &blocking, log).await).await, 0, "{name}: {}", p.peek());
         assert_has!(p.output(), &format!("! {what}"));
@@ -6881,8 +6922,611 @@ async fn a_mysql_change_under_lock_tables_says_what_it_blocks() {
     }
 }
 
+async fn a_redundant_index_follows_the_key_not_the_index_name(mut p: P) {
+    p.held_to_every_rule();
+    let a = "20261027100000_first.sql";
+    let b = "20261027100001_second.sql";
+    let allow = "-- allow: duplicate-index\n";
+    let base = "create table items (id int primary key, x int, y int); create index ix on items(x); create index iy on items(y);";
+    let first = if p.d == Dialect::Mysql {
+        "create table items (id int primary key, x int, y int, index ix(x), index iy(y), index z(x));".to_string()
+    } else {
+        format!("{base} create index z on items(x);")
+    };
+    let dialect = p.d;
+    let replace = |name: &str| match dialect {
+        Dialect::Mysql => format!("alter table items drop index z, add index {name}(y);"),
+        Dialect::Sqlserver => format!("drop index z on items; create index {name} on items(y);"),
+        _ => format!("drop index z; create index {name} on items(y);"),
+    };
+    for name in ["z", "w"] {
+        p.schema(&format!("{base} create index {name} on items(y);"));
+        for (left, right, exit) in [(allow, "", 1), ("", allow, 0)] {
+            p.file(a, &format!("{left}{first}"));
+            p.file(b, &format!("{right}{}", replace(name)));
+            assert_eq!(p.dry_run().await, exit, "{}", p.peek());
+            let out = p.output();
+            assert!(out.contains(&format!("adds a redundant index: {name}, as iy")), "{out}");
+            assert!(!out.contains("_first.sql adds a redundant index"), "{out}");
+        }
+    }
+    // The reported member switches from z to zz when ix sorts last. No new redundancy.
+    let rename = match p.d {
+        Dialect::Postgres => "alter index ix rename to zz;",
+        Dialect::Mysql => "alter table items rename index ix to zz;",
+        Dialect::Sqlserver => "exec sp_rename N'items.ix', N'zz', N'INDEX';",
+        Dialect::Sqlite => "drop index ix; create index zz on items(x);",
+    };
+    p.schema(&first.replace("index ix", "index zz"));
+    for (left, right, exit) in [(allow, "", 0), ("", allow, 1)] {
+        p.file(a, &format!("{left}{first}"));
+        p.file(b, &format!("{right}{rename}"));
+        assert_eq!(p.dry_run().await, exit, "{}", p.peek());
+        assert_has!(p.output(), r"adds a redundant index: zz, as z");
+    }
+    p.schema(base);
+    p.file(b, if matches!(p.d, Dialect::Mysql | Dialect::Sqlserver) { "drop index z on items;" } else { "drop index z;" });
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert!(!p.output().contains("redundant index"));
+    p.schema(&first.replace("y int", "y int, other int null"));
+    p.file(a, &format!("{allow}{first}"));
+    p.file(b, "alter table items add column other int null;");
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"adds a redundant index: z, as ix, which it allows");
+    std::fs::remove_file(p.dir.join("migrations").join(b)).unwrap();
+    p.schema(&first);
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    let files = p.files();
+    for sql in [format!("{base} create index z on items(y);"), format!("{first} create index zz on items(x);")] {
+        p.schema(&sql);
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "extra", &Default::default(), log).await).await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This migration adds a redundant index");
+        assert_eq!(p.files(), files);
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This push adds a redundant index");
+    }
+    p.schema(&first);
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+}
+
+async fn schema_rules_follow_columns_and_foreign_keys(mut p: P) {
+    p.held_to_every_rule();
+    let (first, second, old, new, rename) = if p.d == Dialect::Mysql {
+        ("create table logs (id int auto_increment primary key);", "create table logs (num int auto_increment primary key);", "logs.id", "num", "alter table logs change column id num int auto_increment;")
+    } else {
+        let rename = if p.d == Dialect::Sqlserver { "exec sp_rename N'logs.owner_id', N'person_id', N'COLUMN';" } else { "alter table logs rename column owner_id to person_id;" };
+        ("create table users (id int primary key); create table logs (id int primary key, owner_id int references users(id));",
+         "create table users (id int primary key); create table logs (id int primary key, person_id int references users(id));", "logs.owner_id", "person_id", rename)
+    };
+    p.schema(first);
+    p.file("20261027100000_create.sql", first);
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    let second = if p.d == Dialect::Postgres { second.replace("person_id int references", "person_id int constraint logs_owner_id_fkey references") } else { second.to_string() };
+    p.schema(&second);
+    p.file("20261027100001_rename.sql", rename);
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    p.output();
+    std::fs::remove_file(p.dir.join("migrations/20261027100001_rename.sql")).unwrap();
+    let choices = reylo_migrate::Choices { rename: vec![(old.into(), new.into())], ..Default::default() };
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "rename", &choices, log).await).await, 0, "{}", p.peek());
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    // A push starts at the applied history, without pending files.
+    for file in p.files().into_iter().filter(|f| f != "20261027100000_create.sql") {
+        std::fs::remove_file(p.dir.join("migrations").join(file)).unwrap();
+    }
+    assert_eq!(p.db_push_with(&reylo_migrate::Push { choices, force: false }).await, 0, "{}", p.peek());
+    assert!(p.try_rows(&format!("select {new} from logs")).await.is_ok());
+}
+
+async fn schema_rules_follow_the_finding_not_the_name(mut p: P) {
+    p.held_to_every_rule();
+    let logs = "create table logs (line varchar(40));";
+    let events = "create table events (line varchar(40));";
+    let create = "20261027100000_create.sql";
+    let rename = "20261027100001_move.sql";
+    let allow = "-- allow: missing-primary-key\n";
+    let movement = "alter table logs rename to events;";
+    p.schema(events);
+    for (a, b, exit) in [(allow, "", 0), ("", allow, 1), ("", "", 1)] {
+        p.file(create, &format!("{a}{logs}"));
+        p.file(rename, &format!("{b}{movement}"));
+        assert_eq!(p.dry_run().await, exit, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"_create\.sql\n      [!✗] adds a table with no primary key: events");
+        assert!(!out.contains("_move.sql adds a table"), "{out}");
+    }
+    // An unrelated replacement, even with the old name and shape, is a new finding.
+    p.file(create, &format!("{allow}{logs}"));
+    p.file(rename, "drop table logs;");
+    p.file("20261027100002_again.sql", logs);
+    p.schema(logs);
+    assert_eq!(p.dry_run().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"_again\.sql adds a table with no primary key");
+    std::fs::remove_file(p.dir.join("migrations/20261027100002_again.sql")).unwrap();
+    // Even without a catalog object id or a file boundary, a drop ends the old exception.
+    if matches!(p.d, Dialect::Mysql | Dialect::Sqlite) {
+        p.file(rename, &format!("drop table logs; {logs}"));
+        assert_eq!(p.dry_run().await, 1, "{}", p.peek());
+        if p.d == Dialect::Mysql {
+            // MySQL must use the two-file version above: each DDL statement commits.
+            assert_has!(p.output(), r"It has 2 DDL statements, and MySQL commits each on its own");
+        } else {
+            assert_has!(p.output(), r"_move\.sql adds a table with no primary key");
+        }
+    }
+    std::fs::remove_file(p.dir.join("migrations").join(rename)).unwrap();
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    p.exec("insert into logs values ('kept');").await;
+    p.file(rename, movement);
+    p.schema(events);
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert!(!p.output().contains("no primary key"));
+    std::fs::remove_file(p.dir.join("migrations").join(rename)).unwrap();
+    let choices = reylo_migrate::Choices { rename: vec![("logs".into(), "events".into())], ..Default::default() };
+    let push = reylo_migrate::Push { choices: choices.clone(), force: false };
+    p.schema(&format!("{events} create table unrelated (body int);"));
+    assert_eq!(p.db_push_with(&push).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"This push adds a table with no primary key: unrelated");
+    assert_eq!(p.rows("select line from logs").await[0].text("line"), "kept");
+    assert!(p.try_rows("select line from events").await.is_err());
+    p.schema(events);
+    assert_eq!(p.db_push_with(&push).await, 0, "{}", p.peek());
+    assert_eq!(p.rows("select line from events").await[0].text("line"), "kept");
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "move", &choices, log).await).await, 0, "{}", p.peek());
+    assert!(!p.output().contains("no primary key"));
+}
+
+/// What a change adds that breaks a schema rule is refused by `migrate new`, `db push` and the dry
+/// run, until `--allow`, a migration's `-- allow:` line or the project file allows it; what the schema
+/// broke before is never held against a change.
+async fn a_change_that_breaks_a_schema_rule_is_refused_until_allowed(mut p: P) {
+    p.held_to_every_rule();
+    let users = "create table users (id int primary key, email varchar(100));";
+    let logs = "create table logs (line varchar(100));";
+    let v1 = format!("{users} {logs}");
+    p.schema(&v1);
+    p.file("20261027100000_users.sql", users);
+    p.file("20261027100001_logs.sql", logs);
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    let written = |p: &P, name: &str| -> Vec<String> { p.files().into_iter().filter(|f| f.contains(&format!("_{name}"))).map(|f| std::fs::read_to_string(p.dir.join("migrations").join(f)).unwrap()).collect() };
+    // A table with no primary key beside one that had none before: only the new one is refused.
+    let v2 = format!("{v1} create table events (id int, kind varchar(20));");
+    p.schema(&v2);
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "events", &Default::default(), log).await).await, 1, "{}", p.peek());
+    let out = p.output();
+    assert_has!(&out, r"✗ This migration adds a table with no primary key: events\n");
+    assert_has!(&out, r"reylo migrate new events --allow\n");
+    assert!(!out.contains("logs"), "{out}");
+    assert!(written(&p, "events").is_empty(), "nothing is written");
+    p.allow = true;
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "events", &Default::default(), log).await).await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"! adds a table with no primary key: events \(missing-primary-key, allowed by --allow\)");
+    assert!(written(&p, "events")[0].starts_with("-- allow: missing-primary-key\n"), "{:?}", written(&p, "events"));
+    // The dry run reads the file's line.
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"adds a table with no primary key: events, which it allows");
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    // An index that repeats another.
+    let v3 = format!("{v2} create index users_email_a on users (email); create index users_email_b on users (email);");
+    p.schema(&v3);
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "email", &Default::default(), log).await).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ This migration adds a redundant index: users_email_b, as users_email_a");
+    p.allow = true;
+    assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "email", &Default::default(), log).await).await, 0, "{}", p.peek());
+    p.output();
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"adds a redundant index: users_email_b, as users_email_a, which it allows");
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    // Written by hand with no line, the dry run refuses it; the project file can allow it.
+    let v4 = format!("{v3} create table audit (at varchar(20));");
+    p.schema(&v4);
+    p.file("20991231000000_audit.sql", "create table audit (at varchar(20));");
+    assert_eq!(p.dry_run().await, 1, "{}", p.peek());
+    let out = p.output();
+    assert_has!(&out, r"_audit\.sql\n      ✗ adds a table with no primary key: audit");
+    assert_has!(&out, r"✗ Migration 20991231000000_audit\.sql adds a table with no primary key");
+    assert_has!(&out, r"Allow this rule at the top of the file:\n    -- allow: missing-primary-key");
+    p.rules = Some(vec!["missing-primary-key".into()]);
+    assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+    assert!(!p.output().contains("no primary key"));
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    p.output();
+    p.held_to_every_rule();
+    // A push is held to them too, and --force, which accepts what it drops, doesn't allow them.
+    p.schema(&format!("{v4} create table notes (body varchar(100));"));
+    assert_eq!(p.db_push().await, 1, "{}", p.peek());
+    let out = p.output();
+    assert_has!(&out, r"✗ This push adds a table with no primary key: notes");
+    assert_has!(&out, r"reylo db push --allow\n");
+    assert_eq!(p.db_push_with(&reylo_migrate::Push { force: true, ..Default::default() }).await, 1, "{}", p.peek());
+    p.output();
+    assert_eq!(p.run(async |o, log| reylo_migrate::db_push_watch(o, false, &Default::default(), Some(1), log).await).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"reylo db push --watch --allow\n");
+    assert!(p.try_rows("select body from notes").await.is_err());
+    p.allow = true;
+    assert_eq!(p.db_push().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"! adds a table with no primary key: notes \(missing-primary-key, allowed by --allow\)");
+    assert!(p.try_rows("select body from notes").await.is_ok());
+}
+
 mod adversarial {
     use super::*;
+
+    pub async fn forward_foreign_key(mut p: P) {
+        p.held_to_every_rule();
+        let parent = "create table accounts (id integer primary key, handle int unique);";
+        let allow = "-- allow: unindexed-foreign-key\n";
+        for target in ["(handle)", ""] {
+            let child = format!("create table logs (id integer primary key, owner_id int references accounts{target});");
+            p.schema(&format!("{child}\n{parent}"));
+            for (first, second, code) in [(allow, "", 0), ("", allow, 1)] {
+                p.file("20261027100000_first.sql", &format!("{first}{child}"));
+                p.file("20261027110000_second.sql", &format!("{second}{parent}"));
+                assert_eq!(p.dry_run().await, code, "{}", p.peek());
+                let out = p.output();
+                assert_has!(&out, r"_first\.sql\n      [!✗] adds a foreign key with no matching index: logs \(owner_id\) → accounts");
+                assert_eq!(out.contains("which it allows"), code == 0, "{out}");
+            }
+        }
+        assert!(p.try_rows("select * from logs").await.is_err());
+    }
+
+    pub async fn retargeted_foreign_key(mut p: P) {
+        p.held_to_every_rule();
+        let first = "create table accounts (id int primary key, external_id int not null unique);
+            create table logs (id int primary key, owner_id int, constraint owner_fk foreign key (owner_id) references accounts(id));";
+        p.file("20261027100000_first.sql", first);
+        p.schema(first);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        let changed = first.replace("references accounts(id)", "references accounts(external_id)");
+        p.schema(&changed);
+        let choices = reylo_migrate::Choices { blocking: true, ..Default::default() };
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This push adds a foreign key with no matching index");
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "move", &choices, log).await).await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This migration adds a foreign key with no matching index");
+        assert_eq!(p.files().len(), 1);
+        p.allow = true;
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "move", &choices, log).await).await, 0, "{}", p.peek());
+        assert!(p.files().iter().any(|f| std::fs::read_to_string(p.opts().dir.join(f)).unwrap().starts_with("-- allow: unindexed-foreign-key\n")));
+        p.output();
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert_has!(p.output(), r"foreign key with no matching index: logs \(owner_id\) → accounts, which it allows");
+        // Renaming the referenced column, unlike changing the target, needs no header.
+        for file in p.files().into_iter().filter(|f| f.contains("_move")) {
+            std::fs::remove_file(p.opts().dir.join(file)).unwrap();
+        }
+        p.schema(&first.replacen("id int primary", "account_id int primary", 1).replace("accounts(id)", "accounts(account_id)"));
+        let rename = reylo_migrate::Choices { rename: vec![("accounts.id".into(), "account_id".into())], ..Default::default() };
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "rename", &rename, log).await).await, 0, "{}", p.peek());
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("no matching index"));
+    }
+
+    pub async fn duplicate_index_beside_a_unique_key(mut p: P) {
+        if p.rows("select 1 where current_setting('server_version_num')::int >= 150000").await.is_empty() {
+            return;
+        }
+        p.held_to_every_rule();
+        let table = "create table items (id int primary key, ref int, constraint by_ref unique nulls not distinct (ref));";
+        let sql = format!("{table} create index extra on items(ref);");
+        p.schema(&sql);
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "items", &Default::default(), log).await).await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This migration adds a redundant index: extra, as by_ref");
+        assert!(p.files().is_empty());
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"This push adds a redundant index: extra, as by_ref");
+        let file = "20261027100000_items.sql";
+        p.file(file, &sql);
+        assert_eq!(p.dry_run().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"adds a redundant index: extra, as by_ref");
+        assert!(p.try_rows("select * from items").await.is_err());
+        // A different order or a second uniqueness constraint isn't a redundant plain index.
+        let distinct = format!("{table} create index extra on items(ref nulls first); create unique index also_unique on items(ref);");
+        p.file(file, &distinct);
+        p.schema(&distinct);
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("redundant index"));
+    }
+
+    pub async fn duplicate_expressions(mut p: P) {
+        p.held_to_every_rule();
+        let table = "create table people (id int primary key, email text);";
+        let indexes = "create index a on people(lower(email)); create index b on people(lower(email));
+            create index c on people(id) where email <> 'email'; create index d on people(id) where email <> 'email';";
+        let original = format!("{table} {indexes}");
+        p.schema(&original);
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"adds 2 redundant indexes");
+        assert!(out.contains("b, as a") && out.contains("d, as c"), "{out}");
+        assert!(p.try_rows("select * from people").await.is_err());
+        p.file("20261027100000_first.sql", &original);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        let renamed = original.replace("email", "contact").replace("'contact'", "'email'");
+        p.schema(&renamed);
+        let choices = reylo_migrate::Choices { rename: vec![("people.email".into(), "contact".into())], ..Default::default() };
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "rename", &choices, log).await).await, 0, "{}", p.peek());
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("redundant index"));
+        for file in p.files().into_iter().filter(|f| f.contains("_rename")) {
+            std::fs::remove_file(p.opts().dir.join(file)).unwrap();
+        }
+        assert_eq!(p.db_push_with(&reylo_migrate::Push { choices, force: false }).await, 0, "{}", p.peek());
+        // A changed function and a changed literal are not column renames.
+        p.schema(&renamed.replace("lower(", "upper(").replace("'email'", "'contact'"));
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"adds 2 redundant indexes");
+        p.schema(&renamed.replacen("lower(", "upper(", 1).replacen("'email'", "'contact'", 1));
+        assert_eq!(p.db_push().await, 0, "{}", p.peek());
+    }
+
+    pub async fn schema_rules_skip_temporal_history(mut p: P) {
+        p.held_to_every_rule();
+        let sql = include_str!("diff/sqlserver/ss24_system_versioned/v1.sql");
+        p.schema(sql);
+        p.file("20261027100000_prices.sql", sql);
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("no primary key"));
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        assert_eq!(p.rows("select temporal_type from sys.tables where name = 'prices_history'").await[0].text("temporal_type"), "1");
+        p.schema(&format!("{sql}\ncreate table other_history (price int);"));
+        assert_eq!(p.db_push().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"adds a table with no primary key: other_history");
+    }
+
+    pub async fn sqlite_rowid_lookup(mut p: P) {
+        p.held_to_every_rule();
+        let sql = "create table users (id integer primary key);
+            create table profiles (id integer primary key references users(id)); create index ix on profiles(id);";
+        p.schema(sql);
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "profiles", &Default::default(), log).await).await, 0, "{}", p.peek());
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        for file in p.files() {
+            std::fs::remove_file(p.opts().dir.join(file)).unwrap();
+        }
+        assert_eq!(p.db_push().await, 0, "{}", p.peek());
+    }
+
+    // A refusal must come before writing the migration or touching the live table. A file
+    // written by hand is held to the same rule, with no flag or header to allow it.
+    async fn foreign_key_index(p: &mut P, tables: &str, index: &str, indexed: bool) {
+        let sql = format!("{tables} {index}");
+        p.schema(&sql);
+        let check = |code: i32, out: String| {
+            assert_eq!(code, if indexed { 0 } else { 1 }, "{sql}\n{out}");
+            assert_eq!(out.contains("foreign key with no matching index"), !indexed, "{sql}\n{out}");
+        };
+        check(p.run(async |o, log| reylo_migrate::create(o, "profiles", &Default::default(), log).await).await, p.output());
+        assert_eq!(p.files().len(), usize::from(indexed));
+        for file in p.files() {
+            std::fs::remove_file(p.opts().dir.join(file)).unwrap();
+        }
+        let file = "20261027100000_profiles.sql";
+        p.file(file, &sql);
+        check(p.dry_run().await, p.output());
+        std::fs::remove_file(p.opts().dir.join(file)).unwrap();
+        assert!(p.try_rows("select * from profiles").await.is_err());
+        check(p.db_push().await, p.output());
+        assert_eq!(p.try_rows("select * from profiles").await.is_ok(), indexed);
+        if indexed {
+            // Recheck the index on the live side of a push, including libSQL over HTTP.
+            p.schema(tables);
+            assert_eq!(p.db_push().await, 1, "{}", p.peek());
+            assert_has!(p.output(), r"foreign key with no matching index");
+            p.exec("drop table profiles; drop table users;").await;
+        }
+    }
+
+    pub async fn sqlite_foreign_key_indexes(mut p: P) {
+        p.held_to_every_rule();
+        let tables = "create table users (id text primary key); create table profiles (id integer primary key, name text references users(id), active integer);";
+        foreign_key_index(&mut p, tables, "", false).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name);", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null;", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null and active = 1;", false).await;
+        let nocase = tables.replace("id text", "id text collate nocase");
+        foreign_key_index(&mut p, &nocase, "create index ix on profiles(name);", false).await;
+        foreign_key_index(&mut p, &nocase, "create index ix on profiles(name collate nocase);", true).await;
+        foreign_key_index(&mut p, &nocase, "create index ix on profiles(name collate nocase) where name is not null;", true).await;
+        // An implicit parent key, an index in reverse order, and one that serves only its first part.
+        let pair = r#"create table users ("a""b" text collate nocase, b int, primary key ("a""b", b)); create table profiles (id integer primary key, x text, y int, foreign key (x, y) references users);"#;
+        foreign_key_index(&mut p, pair, "create index ix on profiles(y, x);", false).await;
+        foreign_key_index(&mut p, pair, "create index ix on profiles(y, y);", false).await;
+        foreign_key_index(&mut p, pair, "create index ix on profiles(y, x collate nocase) where x is not null and y is not null;", true).await;
+    }
+
+    pub async fn postgres_foreign_key_indexes(mut p: P) {
+        p.held_to_every_rule();
+        let tables = r#"create table users (id text collate "C" primary key); create table profiles (id int primary key, name text references users(id), active int);"#;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name);", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null;", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null and active = 1;", false).await;
+        foreign_key_index(&mut p, tables, r#"create index ix on profiles(name collate "C");"#, false).await;
+    }
+
+    pub async fn sqlserver_foreign_key_indexes(mut p: P) {
+        p.held_to_every_rule();
+        let tables = "create table users (id varchar(30) primary key); create table profiles (id int primary key, name varchar(30) references users(id), active int);";
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name);", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null;", true).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where name is not null and active = 1;", false).await;
+        foreign_key_index(&mut p, tables, "create index ix on profiles(name) where active is not null;", false).await;
+    }
+
+    pub async fn schema_rules_follow_columns_by_their_not_null_names(mut p: P) {
+        if p.rows("select 1 where current_setting('server_version_num')::int >= 180000").await.is_empty() {
+            return;
+        }
+        p.held_to_every_rule();
+        let original = "create table logs (id int primary key, a json constraint left_doc not null, b json constraint right_doc not null);";
+        p.file("20261027100000_first.sql", original);
+        p.schema(original);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.exec("insert into logs values (1, '1', '2')").await;
+        p.schema("create table logs (id int primary key, x json constraint left_doc not null, y json constraint right_doc not null);");
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "rename", &Default::default(), log).await).await, 0, "{}", p.peek());
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column"), "{out}");
+        let rename = p.files().into_iter().find(|f| f.ends_with("_rename.sql")).unwrap();
+        std::fs::remove_file(p.opts().dir.join(rename)).unwrap();
+        assert_eq!(p.db_push().await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column"), "{out}");
+        let rows = p.rows("select x::text as x, y::text as y from logs").await;
+        assert_eq!((rows[0].text("x"), rows[0].text("y")), ("1", "2"));
+    }
+
+    pub async fn schema_rules_warn_on_types_and_follow_schema_moves(mut p: P) {
+        p.held_to_every_rule();
+        let logs = "create table logs (id bigint primary key, at timestamp, doc json);";
+        p.schema(logs);
+        assert_eq!(p.db_push().await, 0, "{}", p.peek());
+        assert_has!(p.output(), r"! This push adds a json column: logs.doc");
+        p.exec("drop table logs;").await;
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "logs", &Default::default(), log).await).await, 0, "{}", p.peek());
+        assert_has!(p.output(), r"! This migration adds a timestamp without a time zone: logs.at");
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert_has!(p.output(), r"! adds a json column: logs.doc");
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        let moved = "create schema audit; create table audit.logs (id bigint primary key, at timestamp, doc json);";
+        p.schema(moved);
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "move", &Default::default(), log).await).await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column") && !out.contains("without a time zone"), "{out}");
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column") && !out.contains("without a time zone"), "{out}");
+        p.schema(&format!("{moved} create table events (at timestamp, updated timestamp, doc json);"));
+        p.allow = true;
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "events", &Default::default(), log).await).await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column") && !out.contains("without a time zone"), "{out}");
+        let sql = std::fs::read_to_string(p.dir.join("migrations").join(p.files().last().unwrap())).unwrap();
+        assert_eq!(sql.lines().filter(|l| l.starts_with("-- allow:")).collect::<Vec<_>>(), ["-- allow: missing-primary-key", "-- allow: timestamp-without-time-zone", "-- allow: json-not-jsonb"]);
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        let out = p.output();
+        assert!(!out.contains("json column") && !out.contains("without a time zone"), "{out}");
+    }
+
+    /// Postgres's rules beside a primary key's: a key that counts in a 32-bit integer, by identity or
+    /// a sequence's default; a foreign key no index leads with; a timestamp without a time zone; a json
+    /// column. Each is held to what a change adds: dropping the index a foreign key had adds one.
+    pub async fn postgres_rules_refuse_int_keys_and_unindexed_foreign_keys_but_warn_on_types(mut p: P) {
+        p.held_to_every_rule();
+        let v1 = "create table users (id bigint generated always as identity primary key, email text);";
+        p.schema(v1);
+        p.file("20261027100000_v1.sql", v1);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.schema(&format!("{v1} create table orders (id serial primary key, n int generated always as identity, user_id bigint references users (id), at timestamp, doc json, seen timestamp[]);"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 1, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"✗ This migration adds 2 auto-numbered keys narrower than bigint\n    orders\.id\n    orders\.n\n");
+        assert_has!(&out, r"✗ This migration adds a foreign key with no matching index: orders \(user_id\) → users\n");
+        assert_has!(&out, r"! This migration adds 2 timestamps without a time zone\n    orders\.at\n    orders\.seen\n");
+        assert_has!(&out, r"! This migration adds a json column: orders\.doc\n");
+        assert_has!(&out, r"Allow all new schema lint findings for this change:\n    reylo migrate new orders --allow\n");
+        assert_eq!(out.matches("reylo migrate new orders --allow").count(), 1);
+        let good = format!("{v1} create table orders (id bigint generated always as identity primary key, user_id bigint references users (id), at timestamptz, doc jsonb); create index orders_user_id on orders (user_id);");
+        p.schema(&good);
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 0, "{}", p.peek());
+        p.output();
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        // The index the foreign key had, dropped, adds what the schema didn't break before.
+        p.schema(&good.replace(" create index orders_user_id on orders (user_id);", ""));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "unindex", &Default::default(), log).await).await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"✗ This migration adds a foreign key with no matching index: orders \(user_id\) → users\n");
+        // A later file in the same deploy can restore the index. A line inside a string
+        // literal cannot excuse its loss.
+        p.file("20991231000000_unindex.sql", "select $$\n-- allow: unindexed-foreign-key\n$$; drop index orders_user_id;");
+        assert_eq!(p.dry_run().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"✗ adds a foreign key with no matching index");
+        p.file("20991231000001_reindex.sql", "create index orders_user_id on orders (user_id);");
+        p.schema(&good);
+        assert_eq!(p.dry_run().await, 0, "{}", p.peek());
+        assert!(!p.output().contains("with no matching index"));
+        // Included columns aren't index keys. A composite foreign key needs all its columns
+        // at the front, but they may be in either order.
+        let pair = format!("{good} create table pairs (a int, b int, primary key(a,b)); create table refs (id int primary key, a int, b int, foreign key(a,b) references pairs);");
+        p.schema(&format!("{pair} create index refs_pair on refs(a) include (b);"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "pair", &Default::default(), log).await).await, 1, "{}", p.peek());
+        assert_has!(p.output(), r"foreign key with no matching index: refs \(a, b\) → pairs");
+        p.schema(&format!("{pair} create index refs_pair on refs(b,a);"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "pair", &Default::default(), log).await).await, 0, "{}", p.peek());
+    }
+
+    /// MySQL's: a key that counts in a 32-bit integer; a foreign key always has an index there, which
+    /// InnoDB makes.
+    pub async fn mysql_rules_refuse_int_keys(mut p: P) {
+        p.held_to_every_rule();
+        let v1 = "create table users (id bigint auto_increment primary key, email varchar(100));";
+        p.schema(v1);
+        p.file("20261027100000_v1.sql", v1);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.schema(&format!("{v1} create table orders (id int auto_increment primary key, user_id bigint, foreign key (user_id) references users (id));"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 1, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"✗ This migration adds an auto-numbered key narrower than bigint: orders\.id\n");
+        assert!(!out.contains("foreign key with no matching index"), "{out}");
+        p.schema(&format!("{v1} create table orders (id bigint auto_increment primary key, user_id bigint, foreign key (user_id) references users (id));"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 0, "{}", p.peek());
+    }
+
+    /// SQLite's: a foreign key no index leads with, but for one that is the table's rowid.
+    pub async fn sqlite_rules_refuse_unindexed_foreign_keys(mut p: P) {
+        p.held_to_every_rule();
+        let v1 = "create table users (id integer primary key, email text);";
+        p.schema(v1);
+        p.file("20261027100000_v1.sql", v1);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.schema(&format!("{v1} create table orders (id integer primary key, user_id integer references users (id)); create table profiles (id integer primary key references users (id));"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 1, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"✗ This migration adds a foreign key with no matching index: orders \(user_id\) → users\n");
+        assert!(!out.contains("profiles"), "{out}");
+        p.schema(&format!("{v1} create table orders (id integer primary key, user_id integer references users (id)); create index orders_user_id on orders (user_id); create table profiles (id integer primary key references users (id));"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 0, "{}", p.peek());
+    }
+
+    /// SQL Server's: a key that counts in a 32-bit integer, and a foreign key no index leads with.
+    pub async fn sqlserver_rules_refuse_int_keys_and_unindexed_foreign_keys(mut p: P) {
+        p.held_to_every_rule();
+        let v1 = "create table users (id bigint identity primary key, email varchar(100));";
+        p.schema(v1);
+        p.file("20261027100000_v1.sql", v1);
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.schema(&format!("{v1} create table orders (id int identity primary key, user_id bigint references users (id));"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "orders", &Default::default(), log).await).await, 1, "{}", p.peek());
+        let out = p.output();
+        assert_has!(&out, r"✗ This migration adds an auto-numbered key narrower than bigint: orders\.id\n");
+        assert_has!(&out, r"✗ This migration adds a foreign key with no matching index: orders \(user_id\) → users\n");
+        // The server names an unnamed constraint from the table's object id. Creating another
+        // table first in the target shadow changes that id, but doesn't add an unindexed key.
+        let orders = "create table orders (id bigint identity primary key, user_id bigint references users (id));";
+        p.file("20261027100001_orders.sql", orders);
+        p.schema(&format!("{v1} {orders}"));
+        assert_eq!(p.migrate().await, 0, "{}", p.peek());
+        p.output();
+        p.schema(&format!("create table items (id int primary key); {v1} {orders}"));
+        assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "items", &Default::default(), log).await).await, 0, "{}", p.peek());
+        assert!(!p.output().contains("with no matching index"));
+    }
 
     /// A database whose application made a `sys` schema with a `jobs` table and a `wait_for_job`
     /// procedure, as Aurora DSQL's catalog has, is migrated as any Postgres database is, since DSQL is

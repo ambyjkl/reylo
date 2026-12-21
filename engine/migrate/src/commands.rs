@@ -6963,7 +6963,7 @@ async fn dry_run_on(opts: &Options, command: Option<&[String]>, made: &mut Vec<P
             for m in &plan.pending {
                 log(&format!("    {} {}", paint("dim", "·"), m.name));
                 for (_, f) in findings.iter().filter(|(name, _)| *name == m.name) {
-                    let mark = if f.fails { paint("red", "✗") } else { paint("yellow", "!") };
+                    let mark = if f.fails || f.breaks.is_some_and(crate::lint::Rule::blocks) { paint("red", "✗") } else { paint("yellow", "!") };
                     log(&format!("      {mark} {}", f.what));
                     if let Some(query) = &f.query {
                         log(&steps(8, &[("List the rows", &[query.as_str()])]));
@@ -6980,6 +6980,44 @@ async fn dry_run_on(opts: &Options, command: Option<&[String]>, made: &mut Vec<P
     }
     for (_, f) in findings.iter().filter(|(name, _)| name.is_empty()) {
         log(&note(&f.what));
+    }
+    // Each broken rule with the pending migrations that break it, and the two ways to settle it.
+    let mut broken: BTreeMap<crate::lint::Rule, BTreeSet<&str>> = BTreeMap::new();
+    for (name, finding) in &findings {
+        if let Some(rule) = finding.breaks {
+            broken.entry(rule).or_default().insert(name);
+        }
+    }
+    let breaks: Vec<Problem> = broken
+        .iter()
+        .filter_map(|(rule, files)| {
+            let (title, lines, place) = if files.len() == 1 {
+                (format!("Migration {} adds {}", files.first().unwrap(), rule.one()), vec![], "the file")
+            } else {
+                (format!("These {} pending migrations add {}", files.len(), rule.plural()), files.iter().map(|f| format!("    {f}")).collect(), "each file")
+            };
+            if !rule.blocks() {
+                log(&format!("{} {title}", paint("yellow", "!")));
+                for line in lines {
+                    log(&line);
+                }
+                log(&format!("  {}\n  {} before deploying, or silence at the top of {place}: {}", rule.why(), rule.fix(), crate::lint::allow_line(*rule)));
+                return None;
+            }
+            Some(Problem::new("breaks-rule", title)
+                .lines(lines)
+                .note(rule.why())
+                .note(format!("{} before deploying", rule.fix()))
+                .fix(format!("Allow this rule at the top of {place}"), &[&crate::lint::allow_line(*rule)]))
+        })
+        .collect();
+    if !breaks.is_empty() {
+        log("");
+        print_problems(&breaks, log);
+        if !findings.iter().any(|(_, f)| f.fails) {
+            server.close().await;
+            return Ok(1);
+        }
     }
     if findings.iter().any(|(_, f)| f.fails) {
         log(&then(
@@ -7339,12 +7377,14 @@ struct Finding {
     fails: bool,
     /// The query that lists the rows it is about.
     query: Option<String>,
+    /// The schema rule it breaks, where neither the migration's file nor the project file allows it.
+    breaks: Option<crate::lint::Rule>,
 }
 
 #[cfg(feature = "cli")]
 impl Finding {
     fn said(what: String) -> Finding {
-        Finding { what, fails: false, query: None }
+        Finding { what, fails: false, query: None, breaks: None }
     }
 }
 
@@ -7411,6 +7451,7 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
     let mut filled: Vec<(String, String)> = Vec::new();
     let mut timed = false;
     let mut out = Vec::new();
+    let mut change = crate::lint::Change::new(crate::lint::read(shadows.db(lane), true).await?);
     for (k, m) in pending.iter().enumerate() {
         let pg_cron = shadows.before(lane, &m.sql).await?;
         let watched = match crate::held::written(&m.sql, d) {
@@ -7438,10 +7479,13 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
             crate::locks::mysql_make_tables(&m.sql, &mut made);
         }
         let watched = watched.without(&made);
+        let names = name_changes(&m.sql, d);
+        let mut rebuilt = Vec::new();
         out.extend(watched.hazards.into_iter().chain(watched.unknown).map(|h| (m.name.clone(), Finding::said(h.what))));
         let after = crate::diff::read(shadows.db(lane)).await.ok();
         if let (Some(from), Some(to), Some(alterer), Some(here)) = (&before, &after, &alterer, &here) {
-            let (lost, narrowed) = losses(from, to, alterer.as_ref(), &m.sql, d);
+            let (lost, narrowed, kept) = losses(from, to, alterer.as_ref(), &m.sql, d, &names);
+            rebuilt = kept;
             for id in &lost {
                 let counted = if here.objects.contains_key(id) { count_lost(target, here, id, &mut timed).await } else { None };
                 out.push((m.name.clone(), Finding::said(lost_line(id, counted))));
@@ -7512,8 +7556,19 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
         if d != Dialect::Sqlite {
             writes.extend(data_writes(shadows.db(lane), m, d).await);
         }
-        let (dropped_tables, dropped_columns) = drops_of(&m.sql, d);
-        let (renamed_tables, renamed_columns) = renames_of(&m.sql, d);
+        if matches!(d, Dialect::Mysql | Dialect::Sqlite) {
+            let name = |s: &str| if d == Dialect::Sqlite { s.to_ascii_lowercase() } else { s.to_string() };
+            for edit in &names {
+                let table = name(&edit.table.1);
+                if edit.column.is_none() && edit.new.is_none() && rebuilt.contains(&table) {
+                    continue;
+                }
+                change.follow(&table, edit.column.as_deref().map(name).as_deref(), edit.new.as_deref().map(name).as_deref());
+            }
+        }
+        change.step(k, crate::lint::read(shadows.db(lane), true).await?);
+        let (dropped_tables, dropped_columns) = drops_of(&names);
+        let (renamed_tables, renamed_columns) = renames_of(&names);
         gone_tables.extend(dropped_tables.into_iter().map(|(_, t)| t).chain(renamed_tables).map(|t| folded(&t, d)));
         gone_columns.extend(dropped_columns.into_iter().map(|((_, t), c)| (t, c)).chain(renamed_columns).map(|(t, c)| (folded(&t, d), folded(&c, d))));
         for (column, fills) in columns_added(&m.sql, d) {
@@ -7651,7 +7706,7 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
             if let Some((query, repeats)) = recollated {
                 match read_rows(target, query, repeats).await {
                     RowRead::Clean => {}
-                    RowRead::Broken { n, query, repeats } => out.push((m.name.clone(), Finding { what: format!("fails on this database: {} under its columns' new collation", broke(check, n, repeats, true)), fails: true, query: Some(query) })),
+                    RowRead::Broken { n, query, repeats } => out.push((m.name.clone(), Finding { what: format!("fails on this database: {} under its columns' new collation", broke(check, n, repeats, true)), fails: true, query: Some(query), breaks: None })),
                     RowRead::Unread(why) => out.push((m.name.clone(), unchecked(check, &why))),
                 }
                 continue;
@@ -7690,7 +7745,7 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
             let read = if held { broken_rows(target, shadows.db(lane), check).await } else { RowRead::Clean };
             match (why, read) {
                 (None, RowRead::Clean) => {}
-                (None, RowRead::Broken { n, query, repeats }) => out.push((m.name.clone(), Finding { what: format!("fails on this database: {}", broke(check, n, repeats, true)), fails: true, query: Some(query) })),
+                (None, RowRead::Broken { n, query, repeats }) => out.push((m.name.clone(), Finding { what: format!("fails on this database: {}", broke(check, n, repeats, true)), fails: true, query: Some(query), breaks: None })),
                 (None, RowRead::Unread(why)) => out.push((m.name.clone(), unchecked(check, &why))),
                 (Some(why), RowRead::Broken { n, query, repeats }) => {
                     let mut f = unchecked(check, &format!("{why}; {} as they stand", broke(check, n, repeats, false)));
@@ -7704,6 +7759,15 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
         before = after;
         tables_before = tables_now;
     }
+    for (k, f) in change.added() {
+        let m = &pending[k];
+        let allowed = crate::lint::allowed_in(&m.sql).contains(&f.rule);
+        if allowed && !f.rule.blocks() {
+            continue;
+        }
+        let what = format!("adds {}: {}{}", f.rule.one(), f.shown, if allowed { ", which it allows" } else { "" });
+        out.push((m.name.clone(), Finding { breaks: (!allowed).then_some(f.rule), ..Finding::said(what) }));
+    }
     if timed {
         out.push((String::new(), Finding::said(format!("Some reads of this database's rows ran past {} s, so what they would say is left out", READ_MS / 1000))));
     }
@@ -7715,8 +7779,8 @@ async fn pending_findings(shadows: &mut Shadows<'_>, target: &mut Db, ran: &[Mig
 /// column the migration renames keeps its rows, which only its statements say: the catalog shows a
 /// rename as one going and another coming.
 #[cfg(feature = "cli")]
-fn losses(before: &crate::diff::Schema, after: &crate::diff::Schema, alterer: &dyn crate::diff::Alterer, sql: &str, d: Dialect) -> (Vec<String>, Vec<(String, String)>) {
-    let (tables, columns) = renames_of(sql, d);
+fn losses(before: &crate::diff::Schema, after: &crate::diff::Schema, alterer: &dyn crate::diff::Alterer, sql: &str, d: Dialect, names: &[NameChange]) -> (Vec<String>, Vec<(String, String)>, Vec<String>) {
+    let (tables, columns) = renames_of(names);
     let same = |a: &str, b: &str| if d == Dialect::Postgres { a == b } else { a.eq_ignore_ascii_case(b) };
     let table_name = |id: &str| unquoted(&crate::sql::last_written(id.strip_prefix("table ").unwrap_or(id)), d);
     let renamed_table = |id: &str| tables.iter().any(|t| same(t, &table_name(id)));
@@ -7730,7 +7794,7 @@ fn losses(before: &crate::diff::Schema, after: &crate::diff::Schema, alterer: &d
     let mut lost: Vec<String> = plan.losses.into_iter().filter(|id| if id.starts_with("table ") { !renamed_table(id) } else { !renamed_column(id) }).collect();
     // A table or column the migration drops and makes again, as it was, reads as unchanged in the
     // catalog, while its rows are gone: its statements say so.
-    let (drop_tables, drop_columns) = drops_of(sql, d);
+    let (drop_tables, drop_columns) = drops_of(names);
     // The table a statement's name means: by its schema where it gives one; else the one table of
     // that name, or Postgres's `public` one of several.
     let tables: Vec<(&String, Vec<String>)> = before.objects.iter().filter(|(_, o)| o.kind == Some(crate::diff::Kind::Table)).map(|(id, _)| (id, name_parts(id.strip_prefix("table ").unwrap_or(id), d))).collect();
@@ -7777,18 +7841,25 @@ fn losses(before: &crate::diff::Schema, after: &crate::diff::Schema, alterer: &d
         }
     }
     // A conversion through text is the plan's own: the migration wrote its own.
-    (lost, plan.narrowings.into_iter().filter(|(_, why)| !why.ends_with(crate::diff::NO_CAST) && !why.ends_with(crate::diff::THROUGH_TEXT)).collect())
+    (lost, plan.narrowings.into_iter().filter(|(_, why)| !why.ends_with(crate::diff::NO_CAST) && !why.ends_with(crate::diff::THROUGH_TEXT)).collect(), kept)
 }
 
 /// A table as a statement names it: its schema where it says one, and its name, each as the
 /// database keeps it.
 type Named = (Option<String>, String);
 
-/// The tables and columns a migration's statements drop, by their names as the database keeps them:
-/// `drop table`, and `alter table … drop [column]`, each column with its table.
-fn drops_of(sql: &str, d: Dialect) -> (Vec<Named>, Vec<(Named, String)>) {
+/// In statement order, the identity changes a catalog without object ids cannot
+/// show. A missing new name is a drop. Keep these facts common to the schema
+/// rules, loss checks and the reads against the live rows.
+struct NameChange {
+    table: Named,
+    column: Option<String>,
+    new: Option<String>,
+}
+
+fn name_changes(sql: &str, d: Dialect) -> Vec<NameChange> {
     use crate::sql::TokenKind;
-    let (mut tables, mut columns) = (Vec::new(), Vec::new());
+    let mut changes = Vec::new();
     for s in split_statements(sql, d) {
         let t = &s.tokens;
         let up: Vec<String> = t.iter().map(|x| x.upper()).collect();
@@ -7811,15 +7882,29 @@ fn drops_of(sql: &str, d: Dialect) -> (Vec<Named>, Vec<(Named, String)>) {
             (Some("DROP"), Some("TABLE")) => {
                 let mut k = skip(2);
                 while let Some((name, next)) = name_at(k) {
-                    tables.push(name);
+                    changes.push(NameChange { table: name, column: None, new: None });
                     if !symbol(next, ",") {
                         break;
                     }
                     k = next + 1;
                 }
             }
+            (Some("RENAME"), Some("TABLE")) => {
+                let mut k = 2;
+                while let Some((table, next)) = name_at(k) {
+                    let Some(((_, new), end)) = name_at(next + 1) else { break };
+                    changes.push(NameChange { table, column: None, new: Some(new) });
+                    if !symbol(end, ",") {
+                        break;
+                    }
+                    k = end + 1;
+                }
+            }
             (Some("ALTER"), Some("TABLE")) => {
-                let Some((table, k)) = name_at(skip(2)) else { continue };
+                let Some((table, mut k)) = name_at(skip(2)) else { continue };
+                if symbol(k, "*") {
+                    k += 1;
+                }
                 let mut starts = vec![k];
                 let mut depth = 0i32;
                 for j in k..t.len() {
@@ -7832,7 +7917,31 @@ fn drops_of(sql: &str, d: Dialect) -> (Vec<Named>, Vec<(Named, String)>) {
                     }
                 }
                 for a in starts {
-                    if up.get(a).map(String::as_str) != Some("DROP") {
+                    let word = |i| up.get(i).map(String::as_str);
+                    let name = |i| name_at(i).map(|((_, n), _)| n);
+                    let c = if word(a + 1) == Some("COLUMN") { a + 2 } else { a + 1 };
+                    let rename = match word(a) {
+                        Some("RENAME") => match word(a + 1) {
+                            Some("CONSTRAINT" | "INDEX" | "KEY") | None => continue,
+                            Some("TO" | "AS") => Some((None, name(a + 2))),
+                            Some(_) if word(c + 1) == Some("TO") => Some((name(c), name(c + 2))),
+                            Some(_) => Some((None, name(a + 1))),
+                        },
+                        Some("SET") if word(a + 1) == Some("SCHEMA") => Some((None, Some(table.1.clone()))),
+                        Some("CHANGE") => {
+                            let (Some(old), Some(new)) = (name(c), name(c + 1)) else { continue };
+                            if old.eq_ignore_ascii_case(&new) {
+                                continue;
+                            }
+                            Some((Some(old), Some(new)))
+                        }
+                        _ => None,
+                    };
+                    if let Some((column, Some(new))) = rename {
+                        changes.push(NameChange { table: table.clone(), column, new: Some(new) });
+                        continue;
+                    }
+                    if word(a) != Some("DROP") {
                         continue;
                     }
                     let mut c = a + 1;
@@ -7844,10 +7953,23 @@ fn drops_of(sql: &str, d: Dialect) -> (Vec<Named>, Vec<(Named, String)>) {
                     while matches!(up.get(c).map(String::as_str), Some("IF" | "EXISTS")) {
                         c += 1;
                     }
-                    columns.extend(t.get(c).map(|x| (table.clone(), unquoted(&x.text, d))));
+                    if let Some(column) = name(c) {
+                        changes.push(NameChange { table: table.clone(), column: Some(column), new: None });
+                    }
                 }
             }
             _ => {}
+        }
+    }
+    changes
+}
+
+fn drops_of(changes: &[NameChange]) -> (Vec<Named>, Vec<(Named, String)>) {
+    let (mut tables, mut columns) = (Vec::new(), Vec::new());
+    for change in changes.iter().filter(|c| c.new.is_none()) {
+        match &change.column {
+            Some(column) => columns.push((change.table.clone(), column.clone())),
+            None => tables.push(change.table.clone()),
         }
     }
     (tables, columns)
@@ -8159,77 +8281,12 @@ fn rows_kept(sql: &str, d: Dialect, columns: &dyn Fn(&str) -> Vec<String>) -> Ve
 /// them: `alter table … rename to`, `alter table … rename [column] … to`, MySQL's `rename table` and
 /// `change [column]`. Each column with its table's last name part.
 #[cfg(feature = "cli")]
-fn renames_of(sql: &str, d: Dialect) -> (Vec<String>, Vec<(String, String)>) {
-    use crate::sql::TokenKind;
+fn renames_of(changes: &[NameChange]) -> (Vec<String>, Vec<(String, String)>) {
     let (mut tables, mut columns) = (Vec::new(), Vec::new());
-    for s in split_statements(sql, d) {
-        let t = &s.tokens;
-        let up: Vec<String> = t.iter().map(|x| x.upper()).collect();
-        let symbol = |k: usize, c: &str| t.get(k).is_some_and(|x| x.kind == TokenKind::Symbol && x.text == c);
-        // A dotted name from token `k`: its last part as kept, and the token after it.
-        let name_at = |k: usize| -> Option<(String, usize)> {
-            let mut end = k;
-            while symbol(end + 1, ".") && t.get(end + 2).is_some() {
-                end += 2;
-            }
-            Some((unquoted(&t.get(end)?.text, d), end + 1))
-        };
-        match (up.first().map(String::as_str), up.get(1).map(String::as_str)) {
-            (Some("RENAME"), Some("TABLE")) => {
-                // `rename table a to b, c to d`.
-                let mut k = 2;
-                while let Some((old, next)) = name_at(k) {
-                    tables.push(old);
-                    let Some(comma) = (next..t.len()).find(|&j| symbol(j, ",")) else { break };
-                    k = comma + 1;
-                }
-            }
-            (Some("ALTER"), Some("TABLE")) => {
-                let mut k = 2;
-                while matches!(up.get(k).map(String::as_str), Some("ONLY" | "IF" | "EXISTS")) {
-                    k += 1;
-                }
-                let Some((table, mut k)) = name_at(k) else { continue };
-                if symbol(k, "*") {
-                    k += 1;
-                }
-                // Each action, from its first token, split at commas outside parentheses.
-                let mut starts = vec![k];
-                let mut depth = 0i32;
-                for j in k..t.len() {
-                    if symbol(j, "(") {
-                        depth += 1;
-                    } else if symbol(j, ")") {
-                        depth -= 1;
-                    } else if symbol(j, ",") && depth == 0 {
-                        starts.push(j + 1);
-                    }
-                }
-                for a in starts {
-                    match up.get(a).map(String::as_str) {
-                        Some("RENAME") => match up.get(a + 1).map(String::as_str) {
-                            Some("TO" | "AS") => tables.push(table.clone()),
-                            Some("CONSTRAINT" | "INDEX" | "KEY") => {}
-                            Some("COLUMN") => columns.extend(t.get(a + 2).map(|c| (table.clone(), unquoted(&c.text, d)))),
-                            // MySQL's `rename new_name`, or Postgres's and SQLite's `rename a to b`.
-                            Some(_) if up.get(a + 2).map(String::as_str) == Some("TO") => columns.extend(t.get(a + 1).map(|c| (table.clone(), unquoted(&c.text, d)))),
-                            Some(_) => tables.push(table.clone()),
-                            None => {}
-                        },
-                        Some("SET") if up.get(a + 1).map(String::as_str) == Some("SCHEMA") => tables.push(table.clone()),
-                        Some("CHANGE") => {
-                            let c = if up.get(a + 1).map(String::as_str) == Some("COLUMN") { a + 2 } else { a + 1 };
-                            if let (Some(old), Some(new)) = (t.get(c), t.get(c + 1)) {
-                                if !unquoted(&old.text, d).eq_ignore_ascii_case(&unquoted(&new.text, d)) {
-                                    columns.push((table.clone(), unquoted(&old.text, d)));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
+    for change in changes.iter().filter(|c| c.new.is_some()) {
+        match &change.column {
+            Some(column) => columns.push((change.table.1.clone(), column.clone())),
+            None => tables.push(change.table.1.clone()),
         }
     }
     (tables, columns)
@@ -11125,6 +11182,14 @@ fn create_command(asked: &Asked, choices: &Choices, more_drops: &[String], renam
 }
 
 fn command_line(asked: &Asked, choices: &Choices, more_drops: &[String], renames: &[(String, String)], force: bool) -> String {
+    #[cfg(feature = "cli")]
+    let allow = crate::lint::allowed();
+    #[cfg(not(feature = "cli"))]
+    let allow = false;
+    command_with_rules(asked, choices, more_drops, renames, force, allow)
+}
+
+fn command_with_rules(asked: &Asked, choices: &Choices, more_drops: &[String], renames: &[(String, String)], force: bool, allow: bool) -> String {
     let mut drops: Vec<&String> = Vec::new();
     for name in choices.drop.iter().chain(more_drops) {
         if !drops.contains(&name) {
@@ -11138,6 +11203,9 @@ fn command_line(asked: &Asked, choices: &Choices, more_drops: &[String], renames
     flags.extend(choices.rename.iter().chain(renames).map(|(old, new)| format!("--rename {}={}", shell_word(old), shell_word(new))));
     if choices.blocking {
         flags.push("--blocking".to_string());
+    }
+    if allow {
+        flags.push("--allow".to_string());
     }
     match choices.strict_checks {
         Some(true) => flags.push("--strict-checks".to_string()),
@@ -11511,6 +11579,49 @@ fn guess_problem(guesses: &[Guess], drops: &[(String, String, Option<String>)], 
     problem.fix("Add the flags you picked to", &[&create_command(asked, stated, &rest, &[])])
 }
 
+/// One refusal per blocking rule, with one command to allow this change.
+#[cfg(feature = "cli")]
+fn rule_problems(added: &[crate::lint::Found], asked: &Asked, choices: &Choices, target: &str, log: Log<'_>) -> Vec<Problem> {
+    if crate::lint::allowed() {
+        return vec![];
+    }
+    let mut problems: Vec<Problem> = added
+        .chunk_by(|a, b| a.rule == b.rule)
+        .filter_map(|group| {
+            let rule = group[0].rule;
+            let shown: Vec<&str> = group.iter().map(|f| f.shown.as_str()).collect();
+            let title = match shown.as_slice() {
+                [one] => format!("This {} adds {}: {one}", asked.subject, rule.one()),
+                many => format!("This {} adds {} {}", asked.subject, many.len(), rule.plural()),
+            };
+            let lines = if shown.len() > 1 { shown.iter().map(|s| format!("    {s}")).collect() } else { vec![] };
+            if !rule.blocks() {
+                log(&format!("{} {title}", paint("yellow", "!")));
+                for line in lines {
+                    log(&line);
+                }
+                log(&format!("  {}\n  {} in {target}, or silence with --allow", rule.why(), rule.fix()));
+                return None;
+            }
+            Some(Problem::new("breaks-rule", title).lines(lines).note(rule.why()).note(format!("{} in {target}", rule.fix())))
+        })
+        .collect();
+    if let Some(last) = problems.pop() {
+        let title = if problems.is_empty() { "Allow new schema lint findings for this change" } else { "Allow all new schema lint findings for this change" };
+        problems.push(last.fix(title, &[&command_with_rules(asked, choices, &[], &[], false, true)]));
+    }
+    problems
+}
+
+/// The lines under a written migration or a push for each finding it adds that `--allow` allowed.
+#[cfg(feature = "cli")]
+fn allowed_notes(added: &[crate::lint::Found]) -> Vec<String> {
+    if !crate::lint::allowed() {
+        return vec![];
+    }
+    added.iter().filter(|f| f.rule.blocks()).map(|f| format!("  {} adds {}: {} ({}, allowed by --allow)", paint("yellow", "!"), f.rule.one(), f.shown, f.rule.name())).collect()
+}
+
 /// The refusal of a migration that holds a lock blocking writes to a table with rows while it
 /// reads them all, which `--blocking` accepts.
 #[cfg(feature = "cli")]
@@ -11755,19 +11866,11 @@ struct Settled {
     after_columns: Option<Vec<String>>,
 }
 
-/// The plan from `db`, which reads as `current`, to `target`, as `choices` settles it: tables renamed
-/// as --rename states, or where one goes while one of the same columns comes, on `db` itself, keeping
-/// their rows, with what Postgres named after them; then the diff engine's plan from there, which is
-/// not run. With `asked`, a plan that drops a table or column `--drop` doesn't name, changes a
-/// column's type in a way that loses values, or renames what may be new is refused, as is a name
-/// `--drop` or `--rename` gives that names nothing; with `force` too, only the names are. Without it,
-/// everything is taken as planned. `live` marks the schemas read from `db` as a live database's.
+/// The table names the planner settles first and the remaining choices under those names.
 #[cfg(feature = "cli")]
-async fn settle(db: &mut Db, mut current: crate::diff::Schema, target: &Target, live: bool, choices: &Choices, asked: Option<&Asked>, force: bool) -> Result<Result<Settled, Vec<Problem>>, Error> {
-    let d = db.dialect();
-    let subject = asked.map_or("change", |a| a.subject);
+fn table_choices(current: &crate::diff::Schema, target: &Target, choices: &Choices, subject: &str) -> Result<(Vec<(String, String, bool)>, Choices), Vec<Problem>> {
     let tables_only = |a: &crate::diff::Schema, b: &crate::diff::Schema| -> Vec<String> { a.objects.values().filter(|o| o.kind == Some(crate::diff::Kind::Table) && !b.objects.contains_key(&o.id)).map(|o| o.id.clone()).collect() };
-    let (gone_tables, come_tables) = (tables_only(&current, &target.schema), tables_only(&target.schema, &current));
+    let (gone_tables, come_tables) = (tables_only(current, &target.schema), tables_only(&target.schema, current));
     let mut stated_tables = Vec::new();
     let mut column_renames = Vec::new();
     let mut problems = Vec::new();
@@ -11782,10 +11885,92 @@ async fn settle(db: &mut Db, mut current: crate::diff::Schema, target: &Target, 
         }
     }
     if !problems.is_empty() {
-        return Ok(Err(problems));
+        return Err(problems);
     }
     let dropped_tables: std::collections::BTreeSet<String> = choices.drop.iter().filter_map(|w| resolve(&gone_tables, w).ok()).flatten().collect();
-    let renamed_tables = crate::diff::table_renames(&current, &target.schema, &stated_tables, &dropped_tables);
+    let renamed_tables = crate::diff::table_renames(current, &target.schema, &stated_tables, &dropped_tables);
+    // A name --drop or --rename gives through a renamed table's old name means it under its new one.
+    let follow = |name: &str| -> String {
+        if !matches!(resolve(&gone_tables, name), Ok(hits) if hits.is_empty()) {
+            return name.to_string();
+        }
+        let w = split_name(name);
+        for (old_id, new_id, _) in &renamed_tables {
+            let (old, new) = (split_name(&shown_id(old_id)), split_name(&shown_id(new_id)));
+            let head = &w[..w.len().saturating_sub(1)];
+            if !head.is_empty() && head.len() <= old.len() && old[old.len() - head.len()..] == *head {
+                let mut out: Vec<String> = new[new.len() - head.len()..].to_vec();
+                out.push(w.last().cloned().unwrap_or_default());
+                return out.join(".");
+            }
+        }
+        name.to_string()
+    };
+    let columns = Choices { drop: choices.drop.iter().map(|w| follow(w)).collect(), rename: column_renames.iter().map(|(a, b)| (follow(a), b.clone())).collect(), ..Default::default() };
+    Ok((renamed_tables, columns))
+}
+
+#[cfg(feature = "cli")]
+fn dropped_columns(current: &crate::diff::Schema, target: &Target, columns: &Choices) -> BTreeSet<String> {
+    let gone: Vec<String> = current.objects.keys().filter(|id| id.starts_with("column ") && !target.schema.objects.contains_key(*id)).cloned().collect();
+    columns.drop.iter().filter_map(|w| resolve(&gone, w).ok()).flatten().collect()
+}
+
+/// Compare a declaration with a different database. Planning on a live database can
+/// commit the table renames, so resolve the names in memory before starting the plan.
+#[cfg(feature = "cli")]
+async fn schema_findings(before: crate::lint::Findings, after: crate::lint::Findings, current: &crate::diff::Schema, target: &Target, choices: &Choices, subject: &str, shadow: &mut Db) -> Result<Vec<crate::lint::Found>, Error> {
+    if before.is_empty() || after.keys().all(|k| before.contains_key(k)) {
+        return Ok(crate::lint::added(before, after, &[], &BTreeMap::new()));
+    }
+    let Ok((tables, columns)) = table_choices(current, target, choices, subject) else {
+        // The planner will report the invalid rename instead.
+        return Ok(vec![]);
+    };
+    // For the column decisions only, project the table and column ids as the
+    // planner reads them after its table renames. No SQL or dependency is rewritten.
+    let mut projected;
+    let from = if tables.is_empty() {
+        current
+    } else {
+        projected = crate::diff::Schema::default();
+        for object in current.objects.values().filter(|o| matches!(o.kind, Some(crate::diff::Kind::Table | crate::diff::Kind::Column))) {
+            let mut o = object.clone();
+            for (old, new, _) in &tables {
+                if &o.id == old {
+                    o.id = new.clone();
+                } else if o.owner.as_ref() == Some(old) {
+                    if let Some(column) = o.id.strip_prefix(&format!("column {}.", shown_id(old))) {
+                        o.id = format!("column {}.{column}", shown_id(new));
+                        o.owner = Some(new.clone());
+                    }
+                }
+            }
+            projected.add(o);
+        }
+        &projected
+    };
+    let stated = stated_renames(from, &target.schema, &columns, subject).unwrap_or_default();
+    let alterer = crate::diff::alterer(shadow).await?;
+    let renamed = crate::diff::column_renames(from, &target.schema, alterer.as_ref(), &stated, &dropped_columns(from, target, &columns));
+    Ok(crate::lint::added(before, after, &tables, &renamed))
+}
+
+/// The plan from `db`, which reads as `current`, to `target`, as `choices` settles it: tables renamed
+/// as --rename states, or where one goes while one of the same columns comes, on `db` itself, keeping
+/// their rows, with what Postgres named after them; then the diff engine's plan from there, which is
+/// not run. With `asked`, a plan that drops a table or column `--drop` doesn't name, changes a
+/// column's type in a way that loses values, or renames what may be new is refused, as is a name
+/// `--drop` or `--rename` gives that names nothing; with `force` too, only the names are. Without it,
+/// everything is taken as planned. `live` marks the schemas read from `db` as a live database's.
+#[cfg(feature = "cli")]
+async fn settle(db: &mut Db, mut current: crate::diff::Schema, target: &Target, live: bool, choices: &Choices, asked: Option<&Asked>, force: bool) -> Result<Result<Settled, Vec<Problem>>, Error> {
+    let d = db.dialect();
+    let subject = asked.map_or("change", |a| a.subject);
+    let (renamed_tables, columns) = match table_choices(&current, target, choices, subject) {
+        Ok(resolved) => resolved,
+        Err(problems) => return Ok(Err(problems)),
+    };
     // A table renamed with its columns changing too is a guess only the person can settle.
     let mut guesses: Vec<Guess> = Vec::new();
     let mut guessed_tables: std::collections::BTreeSet<String> = Default::default();
@@ -11814,32 +11999,12 @@ async fn settle(db: &mut Db, mut current: crate::diff::Schema, target: &Target, 
         current.live = live;
     }
     let settled = async {
-        // A name --drop or --rename gives through a renamed table's old name means it under its new one.
-        let follow = |name: &str| -> String {
-            if !matches!(resolve(&gone_tables, name), Ok(hits) if hits.is_empty()) {
-                return name.to_string();
-            }
-            let w = split_name(name);
-            for (old_id, new_id, _) in &renamed_tables {
-                let (old, new) = (split_name(&shown_id(old_id)), split_name(&shown_id(new_id)));
-                let head = &w[..w.len().saturating_sub(1)];
-                if !head.is_empty() && head.len() <= old.len() && old[old.len() - head.len()..] == *head {
-                    let mut out: Vec<String> = new[new.len() - head.len()..].to_vec();
-                    out.push(w.last().cloned().unwrap_or_default());
-                    return out.join(".");
-                }
-            }
-            name.to_string()
-        };
-        let columns = Choices { drop: choices.drop.iter().map(|w| follow(w)).collect(), rename: column_renames.iter().map(|(a, b)| (follow(a), b.clone())).collect(), ..Default::default() };
         let alterer = crate::diff::alterer(db).await?;
         let stated = match stated_renames(&current, &target.schema, &columns, subject) {
             Ok(stated) => stated,
             Err(problems) => return Ok(Err(problems)),
         };
-        // The columns --drop names are never guessed renamed.
-        let gone: Vec<String> = current.objects.keys().filter(|id| id.starts_with("column ") && !target.schema.objects.contains_key(*id)).cloned().collect();
-        let dropped: std::collections::BTreeSet<String> = columns.drop.iter().filter_map(|w| resolve(&gone, w).ok()).flatten().collect();
+        let dropped = dropped_columns(&current, target, &columns);
         let mut plan = crate::diff::plan_with(&current, &target.schema, alterer.as_ref(), &stated, &dropped);
         // What no statement can make again is refused whatever the flags say, before anything runs.
         if !plan.unmakeable.is_empty() {
@@ -12229,9 +12394,13 @@ async fn draft_with(opts: &Options, files: &[Migration], schema_sql: &str, targe
         let indexes = if d == Dialect::Postgres { crate::diff::postgres::index_names(shadows.db(a)).await? } else { Default::default() };
         let target = Target { schema: target, indexes };
         let asked = Asked::migration(migration, rewrites);
+        // The replay has already followed Postgres moves between schemas.
+        let broken = schema_findings(crate::lint::read(shadows.db(c), false).await?, crate::lint::read(shadows.db(a), false).await?, &current, &target, choices, asked.subject, shadows.db(a)).await?;
+        let breaks = rule_problems(&broken, &asked, choices, target_name, log);
         let Settled { renames, mut plan, assumed, tables, after_tables, after_columns } = match settle(shadows.db(c), current, &target, false, choices, Some(&asked), false).await? {
-            Ok(settled) => settled,
-            Err(problems) => return Ok(Err(problems)),
+            Ok(settled) if breaks.is_empty() => settled,
+            Ok(_) => return Ok(Err(breaks)),
+            Err(problems) => return Ok(Err(breaks.into_iter().chain(problems).collect())),
         };
         // The schema the table renames left, for the summary, which shows each as a rename and leaves
         // out what only took its new name.
@@ -12356,6 +12525,17 @@ async fn draft_with(opts: &Options, files: &[Migration], schema_sql: &str, targe
                 plan_files(&plan, if dsql { Dialect::Mysql } else { d })
             }
         };
+        // The allowance is for this plan. Any of its files can introduce the finding, including
+        // a later statement split off for MySQL's implicit commits or a lock-safe Postgres change.
+        if crate::lint::allowed() && !broken.is_empty() {
+            let mut allowing: Vec<_> = broken.iter().map(|f| f.rule).collect();
+            allowing.dedup();
+            let header = format!("{}\n", allowing.iter().map(|r| crate::lint::allow_line(*r)).collect::<Vec<_>>().join("\n"));
+            for text in &mut texts {
+                text.insert_str(0, &header);
+            }
+        }
+        notes.extend(allowed_notes(&broken));
         for loss in &plan.losses {
             notes.push(format!("  {} drops {loss} and its {}", paint("yellow", "!"), if loss.starts_with("column ") { "data" } else { "rows" }));
         }
@@ -14482,7 +14662,7 @@ async fn missing_rename_source(db: &mut Db, pending: &[Migration], replay: Optio
         let kind = crate::sql::head(s, 2);
         match kind.as_str() {
             "DROP TABLE" => {
-                let keys = drops_of(&s.text, d).0.into_iter().map(|(schema, table)| table_key(schema.into_iter().chain([table]).collect())).collect();
+                let keys = drops_of(&name_changes(&s.text, d)).0.into_iter().map(|(schema, table)| table_key(schema.into_iter().chain([table]).collect())).collect();
                 actions.push((m, Action::Drop(keys)));
             }
             "CREATE TABLE" | "ALTER TABLE" => {
@@ -15197,13 +15377,22 @@ pub async fn db_push_watch(opts: &Options, in_ci: bool, push: &Push, runs: Optio
     // A declared schema is read again for each run, from the project file as it then reads; one a
     // command writes may come from any file of the project, so all of them are watched for it, and
     // so is schema.sql, which every read refuses beside it.
+    let (mut files, reload) = crate::lint::watch().map(|(files, reload)| (files, Some(reload))).unwrap_or_default();
+    let load = |files: &mut Vec<PathBuf>| -> Result<_, Error> {
+        let (declared, inputs) = match reload {
+            Some(reload) => reload(opts, files).map_err(Error::new)?,
+            None => (opts.declared.as_ref().map(|d| std::sync::Arc::new(d.fresh())), (None, None)),
+        };
+        Ok((Options { declared, ..opts.clone() }, inputs))
+    };
     let scans = || opts.declared.as_ref().is_some_and(|d| d.runs_now());
-    let snapshot = || -> Vec<(PathBuf, Option<std::time::SystemTime>, u64)> {
+    let snapshot = |files: &[PathBuf]| -> Vec<(PathBuf, Option<std::time::SystemTime>, u64)> {
         let mut paths = match &opts.declared {
             Some(d) if d.runs_now() => [vec![d.file.clone(), opts.schema.clone()], project_files(&opts.root)].concat(),
             Some(d) => vec![d.file.clone(), opts.schema.clone()],
             None => vec![opts.schema.clone()],
         };
+        paths.extend_from_slice(files);
         if let Ok(entries) = std::fs::read_dir(&opts.dir) {
             let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "sql")).collect();
             files.sort();
@@ -15220,16 +15409,39 @@ pub async fn db_push_watch(opts: &Options, in_ci: bool, push: &Push, runs: Optio
     log(&paint("dim", &format!("Watching {watched} and {} (pushes on save, Ctrl-C to stop)", shown(&opts.dir))));
     let mut made = 0;
     let mut last = Vec::new();
-    let mut before = snapshot();
     loop {
-        let mut lines: Vec<String> = Vec::new();
-        // A database that went away (restarting) is waited out like a refusal: said, then watched.
-        let fresh = Options { declared: opts.declared.as_ref().map(|d| std::sync::Arc::new(d.fresh())), ..opts.clone() };
-        // Read before the database is opened, as each command reads it; a refusal is the push's own.
-        if let Some(d) = &fresh.declared {
-            let _ = d.read();
+        let mut before = snapshot(&files);
+        let mut next = files.clone();
+        let settings = load(&mut next);
+        // A change in what to watch isn't another save. Stamp the new set before reading
+        // its settings and running a schema command, so a save during the push is still seen.
+        if files != next {
+            files = next;
+            continue;
         }
-        let code = match db_push_as(&fresh, false, push, &Asked::push(true), &mut |l: &str| lines.push(l.to_string())).await {
+        let mut lines: Vec<String> = Vec::new();
+        // Keep the settings result separate: a command that fails can't mask an invalid
+        // project file saved while it ran. The declaration caches its own result either way.
+        let fresh = settings.as_ref().map_err(Clone::clone).and_then(|(opts, (rules, _))| {
+            if let Some(d) = &opts.declared {
+                d.read().map_err(Error::new)?;
+            }
+            Ok((opts, rules))
+        });
+        let result = match fresh {
+            Ok((opts, rules)) => {
+                let asked = Asked::push(true);
+                let mut collect = |l: &str| lines.push(l.to_string());
+                let run = db_push_as(opts, false, push, &asked, &mut collect);
+                if reload.is_some() {
+                    crate::lint::with_schema_rules(rules.clone(), crate::lint::allowed(), None, run).await
+                } else {
+                    run.await
+                }
+            }
+            Err(e) => Err(Error::new(format!("Could not reload the project or schema: {e}"))),
+        };
+        let code = match result {
             Ok(code) => code,
             Err(e) => {
                 lines.push(format!("{} {e}", paint("bold red", "✗")));
@@ -15256,32 +15468,38 @@ pub async fn db_push_watch(opts: &Options, in_ci: bool, push: &Push, runs: Optio
         }
         // A save during the run is pushed at once. A schema's command may write files of the
         // project itself, which are no reason to run again: there a change pushes again only where
-        // the schema now reads otherwise than the run pushed, or a migration changed.
-        let after = snapshot();
+        // the schema or its rules now read otherwise than the run pushed, or a migration changed.
+        let after = snapshot(&files);
         if after != before {
-            let again = !scans() || migrations(&after) != migrations(&before) || {
-                let now = Options { declared: opts.declared.as_ref().map(|d| std::sync::Arc::new(d.fresh())), ..opts.clone() };
-                now.schema_text().ok().flatten() != fresh.schema_text().ok().flatten()
+            let again = !scans() || migrations(&after) != migrations(&before) || match (load(&mut files), &settings) {
+                // A command can write a log and print different stderr on every failure.
+                // Compare whether it succeeded and what it produced, not that stderr.
+                (Ok((now, inputs)), Ok((then, previous))) => &inputs != previous || now.schema_text().ok() != then.schema_text().ok(),
+                (Err(now), Err(then)) => &now != then,
+                _ => true,
             };
             if again {
-                before = after;
                 continue;
             }
-            // What the comparison's own run of the command left is no reason to run again either.
-            before = snapshot();
-        } else {
-            before = after;
+            // The comparison can itself run a slow command. Ignore its output files, but
+            // don't swallow edits to the command, its environment, rules or migrations.
+            before = snapshot(&files);
+            if before != after {
+                let latest = load(&mut files);
+                if migrations(&before) != migrations(&after) || latest.as_ref().map(|(_, inputs)| inputs) != settings.as_ref().map(|(_, inputs)| inputs) {
+                    continue;
+                }
+            }
         }
         // Until a file changes, and a moment longer, so an editor's save of several files is one run;
         // a scan of the whole project, less often.
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(if scans() { 1000 } else { 300 })).await;
-            if snapshot() != before {
+            if snapshot(&files) != before {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 break;
             }
         }
-        before = snapshot();
     }
 }
 
@@ -15412,6 +15630,20 @@ async fn db_push_in_shadows(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Optio
     let names = requested_names(shadows, s_lane, schema_sql).await?;
     if now != wanted || !crate::diff::postgres::has_names(db, &names).await? {
         let target = read_target(shadows.db(s_lane), Some(schema_sql)).await?;
+        // A clean target needs no live catalog checks, including key lookups over HTTP.
+        let after = crate::lint::read(shadows.db(s_lane), false).await?;
+        let before = if after.is_empty() { Default::default() } else { crate::lint::read(db, false).await? };
+        let broken = if before.is_empty() || after.keys().all(|k| before.contains_key(k)) {
+            crate::lint::added(before, after, &[], &BTreeMap::new())
+        } else {
+            let mut current = crate::diff::read(db).await?;
+            current.live = true;
+            schema_findings(before, after, &current, &target, &push.choices, asked.subject, shadows.db(s_lane)).await?
+        };
+        let breaks = rule_problems(&broken, asked, &push.choices, &opts.schema_shown(), log);
+        if !breaks.is_empty() {
+            return Ok(refuse(&breaks, log));
+        }
         let counts = table_rows(db).await?;
         let (renames, plan) = match take_to(db, &target, &[], &[], &wanted, Some((push, asked))).await {
             Err(e) => return fail(if commits { "reylo db push failed partway" } else { "reylo db push failed" }, e.message, log),
@@ -15431,6 +15663,9 @@ async fn db_push_in_shadows(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Optio
             statement_row(statement, log);
         }
         dropped_row(&plan, &counts, log);
+        for line in allowed_notes(&broken) {
+            log(&line);
+        }
     }
     // Whether the migrations themselves make schema.sql, or this database holds more than they do.
     let m_lane = shadows.lane();
@@ -15926,13 +16161,13 @@ mod tests {
         let (p, m) = (Dialect::Postgres, Dialect::Mysql);
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
-        assert_eq!(renames_of("alter table public.Old rename to fresh;", p), (names(&["old"]), vec![]));
-        assert_eq!(renames_of("alter table if exists only \"Users\" rename column \"Bio\" to about;", p), (vec![], pairs(&[("Users", "Bio")])));
-        assert_eq!(renames_of("alter table users rename bio to about, add column x int;", p), (vec![], pairs(&[("users", "bio")])));
-        assert_eq!(renames_of("alter table users rename constraint a to b;", p), (vec![], vec![]));
-        assert_eq!(renames_of("rename table a to b, `C` to d;", m), (names(&["a", "C"]), vec![]));
-        assert_eq!(renames_of("alter table users change column bio about text, change n n bigint;", m), (vec![], pairs(&[("users", "bio")])));
-        assert_eq!(renames_of("alter table users drop column bio;", p), (vec![], vec![]));
+        assert_eq!(renames_of(&name_changes("alter table public.Old rename to fresh;", p)), (names(&["old"]), vec![]));
+        assert_eq!(renames_of(&name_changes("alter table if exists only \"Users\" rename column \"Bio\" to about;", p)), (vec![], pairs(&[("Users", "Bio")])));
+        assert_eq!(renames_of(&name_changes("alter table users rename bio to about, add column x int;", p)), (vec![], pairs(&[("users", "bio")])));
+        assert_eq!(renames_of(&name_changes("alter table users rename constraint a to b;", p)), (vec![], vec![]));
+        assert_eq!(renames_of(&name_changes("rename table a to b, `C` to d;", m)), (names(&["a", "C"]), vec![]));
+        assert_eq!(renames_of(&name_changes("alter table users change column bio about text, change n n bigint;", m)), (vec![], pairs(&[("users", "bio")])));
+        assert_eq!(renames_of(&name_changes("alter table users drop column bio;", p)), (vec![], vec![]));
     }
 
     #[cfg(feature = "cli")]
@@ -16094,6 +16329,49 @@ mod tests {
         let home = root.join(dir);
         let opts = Options { url: String::new(), shadow_url: None, dir: home.join("migrations"), schema: home.join("schema.sql"), declared: None, lock: home.join(lock::LOCK), cache: home.join(".cache"), root: root.clone(), embedded: None, exclude: Default::default(), strict_checks: true, drift_check: true };
         (opts, Temporary(root))
+    }
+
+    #[cfg(feature = "cli")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn db_push_watch_retries_a_failed_read_only_after_a_save() {
+        for command in [false, true] {
+            let (mut opts, _root) = temporary_project(&[("rules.env", "original")]);
+            if command {
+                opts.declared = Some(std::sync::Arc::new(Declared::unread(opts.root.join(".reylo.yaml"), true)));
+            }
+            // The project adds a new env file to the watch. A command also writes a log and
+            // includes a different run number in every failure. Neither is an edit to retry.
+            let watch: crate::lint::Watch = (vec![], |opts, files| {
+                *files = vec![opts.root.join("rules.env")];
+                let input = std::fs::read_to_string(&files[0]).unwrap();
+                let Some(d) = &opts.declared else { return Err(input) };
+                let path = opts.root.join("build.log");
+                let declared = Declared::new(d.file.clone(), true, move || {
+                    let n = std::fs::read_to_string(&path).unwrap_or_default().len() + 1;
+                    std::fs::write(&path, "x".repeat(n)).unwrap();
+                    Err(format!("{input} {n}"))
+                });
+                Ok((Some(std::sync::Arc::new(declared)), (None, None)))
+            });
+            // Only a wait for another save yields to this writer on the single-thread runtime.
+            let mut failures = vec![];
+            let mut saver = None;
+            let mut log = |line: &str| {
+                if line.contains("Could not reload") {
+                    if saver.is_none() {
+                        let path = opts.root.join("rules.env");
+                        saver = Some(tokio::spawn(async move { std::fs::write(path, "edited").unwrap() }));
+                    }
+                    failures.push(line.to_string());
+                }
+            };
+            let push = Push::default();
+            let run = db_push_watch(&opts, false, &push, Some(2), &mut log);
+            let watched = crate::lint::with_schema_rules(Some(vec![]), false, Some(watch), run);
+            assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(10), watched).await.unwrap().unwrap(), 1);
+            saver.unwrap().await.unwrap();
+            assert!(failures[0].contains("original") && failures[1].contains("edited"), "{failures:?}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
