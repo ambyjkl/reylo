@@ -2032,7 +2032,7 @@ checksum = "3673cba5b9a124916096a423b806a9f29620972c6c97b08db5f2053e9428b481"
 dependencies = [
  "half",
  "serde",
- "sqlx 0.8.6",
+ "sqlx 0.9.1",
 ]
 
 [[package]]
@@ -2507,6 +2507,7 @@ dependencies = [
  "tokio-util",
  "ureq",
  "webpki-roots",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2662,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "reylo-tiberius"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "async-trait",
  "asynchronous-codec",
@@ -2695,6 +2696,7 @@ dependencies = [
  "tracing",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.59.0",
  "zeroize",
 ]
 
