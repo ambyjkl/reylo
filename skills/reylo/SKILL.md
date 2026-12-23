@@ -140,4 +140,4 @@ Open one when the task touches it:
 - Running queries, in `references/running.md`: each driver's entry point and details (postgres.js and poolers, MySQL through Hyperdrive, the synchronous SQLite drivers, `STRICT` tables and quotes, ClickHouse's parameters, row counts and settings, SQL Server's batches, sign-in and `mssql` pool, and `.batch()`), every value type, arrays of more than one dimension, `.readOnly`, `.bindParams()`, tracing, row keys and decoders, the cache, and a schema that changes after the build.
 - Moving a project's Prisma Client calls from Prisma, in `references/prisma.md`.
 
-Migrations (`reylo migrate` and `reylo db`, the schema file, the lock and deploys) have a skill of their own, `reylo-migrate`: `npx skills add reylosql/reylo --skill reylo-migrate`.
+Migrations (`reylo migrate` and `reylo db`, the schema file, the lock and deploys) have a skill of their own, `reylo-migrate`: `npx skills add https://github.com/reylosql/reylo/tree/release --skill reylo-migrate`.

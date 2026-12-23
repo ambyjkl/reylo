@@ -10,7 +10,7 @@
 | Connection | `clickhouse+http://` or `clickhouse+https://` in `DATABASE_URL` or [`direct_url`](https://reylo.dev/docs/configuration#direct_url) |
 | Client | `@clickhouse/client` or `@clickhouse/client-web` ([Client](https://reylo.dev/docs/clickhouse#client)) |
 | Type checking | Reylo queries ClickHouse directly over HTTP, requiring no client package at build time |
-| Example | [clickhouse](https://github.com/reylosql/reylo/tree/main/examples/clickhouse), a Node app on `@clickhouse/client` with a lookup, join, insert and delete |
+| Example | [clickhouse](https://github.com/reylosql/reylo/tree/release/examples/clickhouse), a Node app on `@clickhouse/client` with a lookup, join, insert and delete |
 
 The examples on this page use this schema:
 
