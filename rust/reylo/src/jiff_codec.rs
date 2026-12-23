@@ -211,6 +211,47 @@ mod mysql {
     }
 }
 
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use super::{Jiff, ViaTime};
+    use crate::__private::ArgumentBuffer;
+    use crate::sqlx::encode::IsNull;
+    use crate::sqlx::error::BoxDynError;
+    use crate::sqlx::sqlite::{Sqlite, SqliteTypeInfo, SqliteValueRef};
+    use crate::sqlx::{Decode, Encode, Type};
+
+    impl<T: ViaTime> Type<Sqlite> for Jiff<T>
+    where
+        T::Time: Type<Sqlite>,
+    {
+        fn type_info() -> SqliteTypeInfo {
+            <T::Time as Type<Sqlite>>::type_info()
+        }
+
+        fn compatible(ty: &SqliteTypeInfo) -> bool {
+            <T::Time as Type<Sqlite>>::compatible(ty)
+        }
+    }
+
+    impl<'r, T: ViaTime> Decode<'r, Sqlite> for Jiff<T>
+    where
+        T::Time: Decode<'r, Sqlite>,
+    {
+        fn decode(value: SqliteValueRef<'r>) -> Result<Self, BoxDynError> {
+            Ok(Jiff(T::from_time(<T::Time as Decode<'r, Sqlite>>::decode(value)?)?))
+        }
+    }
+
+    impl<'q, T: ViaTime> Encode<'q, Sqlite> for Jiff<T>
+    where
+        T::Time: Encode<'q, Sqlite>,
+    {
+        fn encode_by_ref(&self, buf: &mut ArgumentBuffer<'q, Sqlite>) -> Result<IsNull, BoxDynError> {
+            <T::Time as Encode<'q, Sqlite>>::encode_by_ref(&self.0.to_time()?, buf)
+        }
+    }
+}
+
 /// A jiff value inside a `::row(…)` or `::rows(…)` parameter, and a bound of a range, written as
 /// the `time` value it converts to is.
 mod wire {

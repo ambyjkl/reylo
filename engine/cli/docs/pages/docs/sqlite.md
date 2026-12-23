@@ -84,7 +84,12 @@ In Rust, `#[reylo::sql]` writes these types. A value of another kind than the de
 | `BLOB` | `Vec<u8>` |
 | `BOOLEAN`, `BOOL` | `bool` |
 | A comparison, `IS NULL`, `IN`, `BETWEEN`, `LIKE`, `GLOB`, `EXISTS`, `NOT`, `AND`, `OR` | `bool` |
-| `NUMERIC`, `DECIMAL`, `DATE`, `DATETIME`, and any other name | a compile error asking for a cast, as `cast(x as real)` |
+| `UUID` | `uuid::Uuid`, stored as its 16 bytes |
+| `DATE` | `jiff::civil::Date`, `chrono::NaiveDate`, or `time::Date` |
+| `DATETIME`, `TIMESTAMP` | `jiff::civil::DateTime`, `chrono::NaiveDateTime`, or `time::PrimitiveDateTime` |
+| `TIMESTAMPTZ`, `TIMESTAMP WITH TIME ZONE` | `jiff::Timestamp`, `chrono::DateTime<Utc>`, or `time::OffsetDateTime` |
+| `TIME` | `jiff::civil::Time`, `chrono::NaiveTime`, or `time::Time` |
+| `NUMERIC`, `DECIMAL`, and any other name | a compile error asking for a cast, as `cast(x as real)` |
 | No type, or `ANY` in a `STRICT` table | a compile error asking for a cast |
 | `count(*)`, `length(…)` | `i64` |
 | `json_object(…)`, `json_group_array(…)` | sqlx's `Json` of what it builds |
@@ -273,6 +278,8 @@ Store an instant as ISO 8601 text in UTC with a `Z`, as `strftime('%Y-%m-%dT%H:%
 - `datetime('2026-10-20T10:00:00.000Z')` → `"2026-10-20 10:00:00"`
 
 - **Columns declared `DATE`.** A column declared `DATE` or `DATETIME` has `NUMERIC` affinity. It can hold a number or text, so it's typed `number | string`. Declare it `TEXT` instead, or `INTEGER` for Unix time.
+
+In Rust, a column declared a date or a time is read and written as ISO 8601 text, in the form sqlx writes. It writes a `TIMESTAMPTZ` with the offset `+00:00`, never a `Z`. SQLite compares the two as text, so keep one form in a column. A `UUID` column holds the 16 bytes. One that holds hyphenated text is an error when the row is read, but `where id = :id` matches no row and reports nothing: declare such a column `TEXT`, or write `cast(id as text)` in both places.
 
 ### Truth values
 

@@ -2,6 +2,10 @@
 //! `schema.sql` makes. Each `let` names the type the macro gave, so building this crate is the
 //! check; running it shows the rows.
 
+use jiff::civil::{Date, DateTime, Time};
+use jiff::Timestamp;
+use sqlx::types::Uuid;
+
 #[reylo::sql("select u.name, p.title from users u left join posts p on p.author_id = u.id order by u.name, p.id")]
 mod names_and_titles {}
 
@@ -42,6 +46,13 @@ mod insert_users {}
 /// Single-row `::row(…)` in FROM position.
 #[reylo::sql("select u.id, u.name from :user::row(id integer not null, name text not null) as u")]
 mod read_user_row {}
+
+/// Columns declared a UUID, a date or a time, and parameters of the columns they stand beside.
+#[reylo::sql("select id, day, starts, local, at, max(ends) as last_end from events where at >= :since and open = :open group by id order by at")]
+mod open_events {}
+
+#[reylo::sql("insert into events (id, day, starts, local, at, ends, open) values (:id, :day, :starts, :local, :at, :ends, :open) returning id, day, starts, local, at, ends, open")]
+mod add_event {}
 
 #[tokio::main]
 async fn main() -> Result<(), sqlx::Error> {
@@ -107,5 +118,20 @@ async fn main() -> Result<(), sqlx::Error> {
     let single = read_user_row::Query { user: read_user_row::User { id: 7, name: "ada".into() } }.run(&pool).await?.expect("row");
     assert_eq!((single.id, single.name.as_str()), (7, "ada"));
     println!("10. ::rows      {} inserted, {single:?}", inserted.len());
+
+    let since: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let events = open_events::Query { since, open: true }.run(&pool).await?;
+    let event = &events[0];
+    let (id, day, starts, local, at, last_end): (Uuid, Date, Time, DateTime, Timestamp, Option<Timestamp>) = (event.id, event.day, event.starts, event.local, event.at, event.last_end);
+    assert_eq!(id, "019a0b1c-2d3e-7f40-8a9b-acbdcedfe0f1".parse::<Uuid>().unwrap());
+    assert_eq!((day, starts), (Date::new(2026, 12, 20).unwrap(), Time::new(17, 37, 47, 123_456_000).unwrap()));
+    assert_eq!((local, last_end), (day.to_datetime(starts), None));
+    assert_eq!(at, "2026-12-20T17:37:47.123456Z".parse().unwrap());
+    // Each is written in the form it is read back from.
+    let mut tx = pool.begin().await?;
+    let added = add_event::Query { id: Uuid::nil(), day, starts, local, at, ends: Some(since), open: false }.run(&mut *tx).await?;
+    tx.rollback().await?;
+    assert_eq!((added.id, added.day, added.starts, added.local, added.at, added.ends, added.open), (Uuid::nil(), day, starts, local, at, Some(since), false));
+    println!("11. dates       {event:?}");
     Ok(())
 }

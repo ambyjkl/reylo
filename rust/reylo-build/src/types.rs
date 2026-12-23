@@ -846,8 +846,22 @@ impl Types {
                     Affinity::Real => (quote!(f64), Leaf::Plain),
                     Affinity::Text => (quote!(::std::string::String), Leaf::Plain),
                     Affinity::Blob => (quote!(::std::vec::Vec<u8>), Leaf::Plain),
-                    // A date or a time is stored as its text, which a cast to real would turn into a number.
+                    // A UUID, a date or a time, which sqlx's SQLite driver writes and reads in one form
+                    // of its own: a UUID as its 16 bytes, the others as ISO 8601 text.
                     Affinity::Numeric => {
+                        match declared_name(declared).as_str() {
+                            "uuid" => return Ok((self.uuid(label)?, Leaf::Plain)),
+                            "date" => return self.date_type(label, quote!(NaiveDate), quote!(Date), quote!(civil::Date), Leaf::Plain),
+                            "time" | "time without time zone" => return self.date_type(label, quote!(NaiveTime), quote!(Time), quote!(civil::Time), Leaf::Plain),
+                            "datetime" | "timestamp" | "timestamp without time zone" => {
+                                return self.date_type(label, quote!(NaiveDateTime), quote!(PrimitiveDateTime), quote!(civil::DateTime), Leaf::Plain);
+                            }
+                            "timestamptz" | "timestamp with time zone" => {
+                                return self.date_type(label, quote!(DateTime<::reylo::sqlx::types::chrono::Utc>), quote!(OffsetDateTime), quote!(Timestamp), Leaf::Plain);
+                            }
+                            _ => {}
+                        }
+                        // Any other date's text is one a cast to real would turn into a number.
                         let to = if is_date(declared) { "text" } else { "real" };
                         return Err(syn::Error::new(self.span, format!("{label} is declared {declared}, which holds an integer, a real or text: cast it in the statement, as `cast({label} as {to})`")));
                     }
@@ -2185,6 +2199,28 @@ fn is_date(declared: &str) -> bool {
     d.contains("DATE") || d.contains("TIME")
 }
 
+/// A SQLite declared type's name alone: in lowercase, with one space between its words and no size
+/// (`TIMESTAMP(3) WITH TIME ZONE`), which SQLite keeps as the table writes them and gives no meaning.
+fn declared_name(declared: &str) -> String {
+    let mut depth = 0_usize;
+    let unsized_name: String = declared
+        .chars()
+        .map(|c| match c {
+            '(' => {
+                depth += 1;
+                ' '
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                ' '
+            }
+            _ if depth > 0 => ' ',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect();
+    unsized_name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A SQLite column declared BOOLEAN, which the loader reads as a truth value too.
 fn is_bool(declared: &str) -> bool {
     let d = declared.trim().to_ascii_lowercase();
@@ -2573,10 +2609,31 @@ mod tests {
     }
 
     #[test]
-    fn a_sqlite_date_is_cast_to_text_not_real() {
+    fn a_sqlite_column_declared_a_uuid_or_a_date_is_read_as_one() {
         let declared = |name: &str| Type::union(vec![Type::integer(64), Type::double(), Type::string()]).named(name);
-        assert!(column(Dialect::Sqlite, declared("DATE")).unwrap_err().contains("as `cast(c as text)`"));
-        assert!(column(Dialect::Sqlite, declared("DATETIME")).unwrap_err().contains("as `cast(c as text)`"));
+        let read = |name: &str, options: Options| {
+            let mut types = Types::new(Dialect::Sqlite, options, BTreeMap::new(), Span::call_site(), false);
+            types.column(&declared(name), false, "c").map(|s| s.ty().to_string().replace(' ', "").replace("::reylo::", "")).map_err(|e| e.to_string())
+        };
+        let chrono = Options { dates: Some(Dates::Chrono), uuid: true, ..Options::default() };
+        let time = Options { dates: Some(Dates::Time), ..Options::default() };
+        for (names, in_chrono, in_time) in [
+            (&["DATE", "date"][..], "NaiveDate", "Date"),
+            (&["TIME", "time(3)", "time without time zone"], "NaiveTime", "Time"),
+            (&["DATETIME", "datetime(6)", "TIMESTAMP", "timestamp(3)  without time zone"], "NaiveDateTime", "PrimitiveDateTime"),
+            (&["timestamptz", "TIMESTAMPTZ(3)", "TIMESTAMP(3) WITH TIME ZONE"], "DateTime<sqlx::types::chrono::Utc>", "OffsetDateTime"),
+        ] {
+            for name in names {
+                assert_eq!(read(name, chrono), Ok(format!("sqlx::types::chrono::{in_chrono}")), "{name}");
+                assert_eq!(read(name, time), Ok(format!("sqlx::types::time::{in_time}")), "{name}");
+                let off = read(name, Options::default()).unwrap_err();
+                assert!(off.contains("enable reylo's jiff, time or chrono feature"), "{off}");
+            }
+        }
+        assert_eq!(read("UUID", chrono), Ok("sqlx::types::Uuid".into()));
+        assert!(read("uuid", Options::default()).unwrap_err().contains("enable reylo's uuid feature"));
+        // A name sqlx has no one type for is still cast, a date's to its text.
+        assert!(read("timetz", chrono).unwrap_err().contains("as `cast(c as text)`"));
         assert!(column(Dialect::Sqlite, declared("NUMERIC")).unwrap_err().contains("as `cast(c as real)`"));
     }
 
