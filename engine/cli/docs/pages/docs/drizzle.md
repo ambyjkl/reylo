@@ -122,7 +122,7 @@ Install [Reylo](https://reylo.dev/docs/typescript#setup) alongside Drizzle and k
 If you convert queries with a coding agent, install Reylo's skills:
 
 ```sh
-npx skills add reylosql/reylo --skill reylo --skill reylo-migrate
+npx skills add https://github.com/reylosql/reylo/tree/release --skill reylo --skill reylo-migrate
 ```
 
 Reylo runs on Drizzle connections across Postgres, MySQL and SQLite:

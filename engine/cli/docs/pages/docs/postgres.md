@@ -1080,7 +1080,7 @@ From Bun 1.4.4, Reylo decodes the bytes Bun receives itself, so each type comes 
 
 ### PGlite
 
-Pass the `PGlite` instance, or the transaction it hands its callback:
+Pass the [`PGlite`](https://www.npmjs.com/package/@electric-sql/pglite) instance, or the transaction it hands its callback:
 
 `main.ts`:
 
