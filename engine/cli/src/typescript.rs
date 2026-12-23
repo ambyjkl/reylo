@@ -1229,6 +1229,7 @@ fn render_param_type(t: &Value, dialect: Dialect, in_row: bool, members: Option<
             "int" => return "number".into(),
             "int8" => return "number | bigint".into(),
             "int|float|text" => return "number | string | boolean".into(),
+            "bool" if !in_row => return "number | string | boolean".into(),
             "bool" => return "boolean | number".into(),
             _ => {}
         }
