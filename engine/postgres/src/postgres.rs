@@ -146,9 +146,9 @@ pub const CHECKS_QUERY: &str = concat!(
           WHERE v.attrelid OPERATOR(pg_catalog.=) $1::pg_catalog.oid AND v.attnum OPERATOR(pg_catalog.>) 0 AND NOT v.attisdropped)))) \
       AND k.contype OPERATOR(pg_catalog.=) 'c'::pg_catalog.\"char\" AND k.convalidated \
       AND ((k.conrelid OPERATOR(pg_catalog.=) a.attrelid AND k.conkey[1] OPERATOR(pg_catalog.=) a.attnum AND k.conkey[2] IS NULL \
-          AND (NOT k.connoinherit OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhparent OPERATOR(pg_catalog.=) a.attrelid)) \
-          AND NOT EXISTS (WITH RECURSIVE tree(rel) AS (SELECT a.attrelid UNION SELECT i.inhrelid FROM tree t JOIN pg_catalog.pg_inherits i ON i.inhparent OPERATOR(pg_catalog.=) t.rel) \
-            SELECT 1 FROM tree t JOIN pg_catalog.pg_class f ON f.oid OPERATOR(pg_catalog.=) t.rel WHERE f.relkind OPERATOR(pg_catalog.=) 'f'::pg_catalog.\"char\")) \
+          AND ",
+    crate::cardinality::held_by_scans!("a.attrelid"),
+    ") \
         OR (t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" AND k.contypid OPERATOR(pg_catalog.=) t.oid)) \
     WHERE pg_catalog.current_setting('standard_conforming_strings'::pg_catalog.text) OPERATOR(pg_catalog.=) 'on'::pg_catalog.text \
       AND (",
@@ -933,12 +933,19 @@ pub(crate) fn catalog_in(host: &Host, functions: &[String], relations: &[String]
 
 /// The columns of the relations `sql` reads, for a statement with a scalar subquery, where an
 /// aggregate is the subquery's own only if a column it reads is one of the subquery's FROM
-/// ([`crate::levels`]), and for one with a subscript, which reads JSON only on a `jsonb` column
-/// ([`infer::subscripts`]); no columns, and no question to the host, for any other statement. `sql`
-/// is in the server's `$n` form. For the main statement this is the question the row-count proof
-/// asks of the same relations, so it costs no query of its own.
+/// ([`crate::levels`]), for one with a subscript, which reads JSON only on a `jsonb` column
+/// ([`infer::subscripts`]), and for one over a relation a CHECK of which [`crate::implied`] reads;
+/// no columns for any other statement. `sql` is in the server's `$n` form. For the main statement
+/// this is the question the row-count proof asks of the same relations, so it costs no query of
+/// its own.
 fn level_columns(sql: &str, host: &Host) -> Lazy<Columns> {
-    columns_where(crate::levels::needed(sql) || infer::narrows_by_name(sql) || infer::subscripts(sql), sql, host)
+    let columns = columns_where(true, sql, host)?;
+    Some(if columns.checked() || reads_by_columns(sql) { columns } else { Columns::default() })
+}
+
+/// Whether the text of a statement alone says that how it is read turns on its relations' columns.
+fn reads_by_columns(sql: &str) -> bool {
+    crate::levels::needed(sql) || infer::narrows_by_name(sql) || infer::subscripts(sql)
 }
 
 /// The columns [`jsonshape::plan`] reads for `sql`, for a host that plans the shapes itself: none,
@@ -2630,8 +2637,9 @@ impl<'a> Engine<'a> {
             }
         }
         // The columns a leaf plan reads are a catalog query, answered in a later round when not
-        // yet asked; the leaves wait for it.
-        let Some(columns) = level_columns(sql, self.host) else { return };
+        // yet asked; the leaves wait for it where the plan needs them, and go on without them where
+        // only a CHECK might, as they would where the relations hold none.
+        let Some(columns) = level_columns(sql, self.host).or_else(|| (!reads_by_columns(sql)).then(Columns::default)) else { return };
         let plan = infer::plan(sql, Dialect::Postgres, trust, &columns);
         if let Some(set) = &plan.set_op {
             self.prewarm_probe(&set.left, trust);

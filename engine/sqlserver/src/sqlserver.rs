@@ -178,6 +178,11 @@ pub fn analyze(sql: &str, host: &Host, marked: &[String]) -> Lazy<Analysis> {
     // as a `use`, may move the batch to another database's tables.
     let followed = read.as_ref().is_some_and(|r| r.understood);
     let written: Vec<_> = if followed { all.iter().map(|s| crate::params::columns(s, host)).collect() } else { Vec::new() };
+    // The CHECKs of the table a lookup reads (`implied`), in the answer its keys come in: read only
+    // where the engine follows every statement, as a written table's columns are, and none has the
+    // batch read what is not committed.
+    let looked_up = parsed.filter(|_| followed && !all.iter().any(|s| crate::reads::sets_uncommitted(s))).and_then(|s| Some((s, crate::implied::table(s)?)));
+    let checks = looked_up.map(|(s, table)| (s, host.query(crate::cardinality::UNIQUE_KEYS, vec![json!(table)], Scope::Statement)));
     let described = described?;
     let probe = match probe {
         Some(p) => Some(p?),
@@ -212,6 +217,9 @@ pub fn analyze(sql: &str, host: &Host, marked: &[String]) -> Lazy<Analysis> {
     let described: Vec<Described1> = rows.iter().filter(|r| !r.first().and_then(as_bool).unwrap_or(false)).map(described_column).collect();
     // A probe the server refused narrows nothing.
     let probed: Option<Vec<bool>> = probe.and_then(|p| p.ok()).filter(|rows| rows.iter().all(|r| r.get(13).is_none_or(Value::is_null))).map(|rows| rows.iter().filter(|r| !r.first().and_then(as_bool).unwrap_or(false)).map(|r| r.get(3).and_then(as_bool).unwrap_or(true)).collect());
+    if let Some((s, rows)) = checks {
+        plan.checked = crate::implied::columns(s, &plan.refs, &rows?.unwrap_or_default());
+    }
     let never_null = crate::nulls::never_null(parsed, &plan, probed.as_deref(), described.len(), &levels);
     // Every aggregate a rule asked the server to place, placed: until then each read as the outer
     // query's, and a rule bounded nothing by it.
@@ -919,6 +927,38 @@ mod tests {
         assert_eq!(asked.iter().filter(|(sql, _)| sql.starts_with("SELECT id, @p_1 FROM")).count(), 3, "{asked:?}");
         assert_eq!(asked.len(), 6, "{asked:?}");
         assert_eq!(got, [false, true]);
+    }
+
+    #[test]
+    fn a_lookup_s_keys_come_with_the_checks_that_hold_a_column() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answer = |sql: &str, params: &[Value]| {
+            asked.borrow_mut().push((sql.to_string(), params.to_vec()));
+            if sql == FIRST_RESULT_SET {
+                return Ok(vec![column("name", true, "nvarchar(20)", 40, 0, 0)]);
+            }
+            if sql == crate::cardinality::UNIQUE_KEYS {
+                let types = r#"[{"n":"id","t":"int"},{"n":"kind","t":"varchar","c":"Latin1_General_CI_AS"},{"n":"name","t":"nvarchar","c":"Latin1_General_CI_AS"}]"#;
+                return Ok(vec![vec![Value::Null, json!("([kind]<>'service' OR [name] IS NOT NULL)"), json!(types), Value::Null], vec![json!(1), json!("id"), json!("int"), Value::Null]]);
+            }
+            Ok(vec![])
+        };
+        let a = analyzed("select name from tokens where kind = 'service' and id = 1", &answer);
+        assert!(!a.columns[0].nullable, "{:?}", a.columns);
+        // The keys bound the row count as they do with no CHECK beside them.
+        assert_eq!(a.cardinality, Cardinality::AtMostOne);
+        assert_eq!(asked.borrow().iter().filter(|(sql, _)| sql == crate::cardinality::UNIQUE_KEYS).count(), 1, "{:?}", asked.borrow());
+        // A read that bounds its rows by no key asks for none, and narrows nothing.
+        for sql in ["select name from tokens", "select t.name from tokens t join tokens u on u.id = t.id where t.kind = 'service'"] {
+            asked.borrow_mut().clear();
+            assert!(analyzed(sql, &answer).columns[0].nullable, "{sql}");
+            assert!(!asked.borrow().iter().any(|(sql, _)| sql == crate::cardinality::UNIQUE_KEYS), "{sql}");
+        }
+        // After a `use`, the table is another database's, and an isolation level may read rows a
+        // CHECK is yet to refuse.
+        assert!(analyzed("use otherdb; select name from tokens where kind = 'service'", &answer).columns[0].nullable);
+        assert!(analyzed("set transaction isolation level read uncommitted; select name from tokens where kind = 'service'", &answer).columns[0].nullable);
+        assert!(!analyzed("set transaction isolation level snapshot; select name from tokens where kind = 'service'", &answer).columns[0].nullable);
     }
 
     #[test]

@@ -159,10 +159,15 @@ const UNIQUE_KEYS_QUERY: &str = "select s.table_name, s.index_name, s.column_nam
 const KEY_COLUMNS_QUERY: &str = "select c.table_name, c.column_name, c.data_type, c.column_type, c.collation_name, c.extra from information_schema.columns c \
     where c.table_schema = database() and c.table_name = ? order by c.table_name, c.ordinal_position";
 
-/// The view of the current schema of a name, if it is one: its name, its defining SELECT as the
-/// server stores it (every name qualified with the schema), and the schema. `?` is the name.
-const VIEW_DEFINITIONS_QUERY: &str = "select v.table_name, v.view_definition, v.table_schema from information_schema.views v \
-    where v.table_schema = database() and v.table_name = ?";
+/// The table or the view of the current schema of a name: its name, a view's defining SELECT as the
+/// server stores it (every name qualified with the schema), the schema, and a JSON array of a
+/// table's enforced CHECKs as `information_schema` prints them ([`check_clause`]). `?` is the name.
+pub(crate) const DEFINITIONS_QUERY: &str = "select t.table_name, v.view_definition, t.table_schema, \
+    (select json_arrayagg(cc.check_clause) from information_schema.table_constraints tc \
+    join information_schema.check_constraints cc on cc.constraint_schema = tc.constraint_schema and cc.constraint_name = tc.constraint_name \
+    where tc.table_schema = t.table_schema and tc.table_name = t.table_name and tc.constraint_type = 'CHECK' and tc.enforced = 'YES') \
+    from information_schema.tables t left join information_schema.views v on v.table_schema = t.table_schema and v.table_name = t.table_name \
+    where t.table_schema = database() and t.table_name = ?";
 
 /// One row per column of a table or a view of the current schema. `?` is its name.
 const TABLE_COLUMNS_QUERY: &str = "select c.table_name, c.column_name from information_schema.columns c \
@@ -355,6 +360,11 @@ pub fn analyze(sql: &str, lexed: &Lexed, text: Option<MysqlText>, host: &Host, m
     let names = crate::mysql_params::names(&rewritten);
     if let Some(statement) = &read {
         crate::mysql_params::prefetch(statement, &names, host);
+        // The CHECKs of the tables a SELECT reads (`implied`), which the row count's catalog asks
+        // for too, beside the prepare rather than after it.
+        if let Statement::Query(q) = statement {
+            let _ = by_table(host, DEFINITIONS_QUERY, &crate::implied::tables(q));
+        }
         let cascades = crate::does::read(&reading, dialect.options()).is_none_or(|read| read.does(kind(Some(statement))).cascades);
         crate::errors::prefetch(kind(Some(statement)), &crate::mysql_params::tables(statement), crate::mysql_params::by_their_schema(statement).as_deref(), cascades, crate::mysql_params::reads_by_schema(statement), host);
     }
@@ -1094,6 +1104,10 @@ fn prove(q: &Query, raw: Option<&MysqlDescribe>, views: &Views, host: &Host, dia
     }
     // What the WHERE proves (`mysql_nulls`): the columns it tests, and the statement with the outer
     // joins inner whose null-extended rows it rejects, which every probe below reads in its place.
+    // The CHECKs of the query's tables count beside it (`implied`).
+    let checked = crate::implied::columns(q, host);
+    pending |= checked.is_none();
+    definitions.checked = checked.unwrap_or_default();
     let mut not_null: Vec<usize> = crate::mysql_nulls::tested(q, &definitions);
     let reduced: Option<Query> = crate::mysql_nulls::reduce(q_read, &definitions);
     let q: &Query = reduced.as_ref().unwrap_or(q_read);
@@ -4054,7 +4068,7 @@ fn catalog(host: &Host, q: &Query, reads: Reads) -> Lazy<Keys> {
     while !names.is_empty() {
         let found = if reads.keys { unique_keys(host, &names) } else { Some(Keys::default()) };
         let columns = if reads.columns { answered_by_table(host, KEY_COLUMNS_QUERY, &names) } else { Some(Ok(Default::default())) };
-        let views = by_table(host, VIEW_DEFINITIONS_QUERY, &names);
+        let views = by_table(host, DEFINITIONS_QUERY, &names);
         let (Some(found), Some(columns), Some(views)) = (found, columns, views) else { return None };
         keys.of.extend(found.of);
         keys.class.extend(found.class);
@@ -5258,7 +5272,7 @@ mod tests {
                         asked = true;
                         (id, json!({ "rows": [[mode]] }))
                     }
-                    crate::api::Need::Query { id, sql, .. } if sql == VIEWS_QUERY || sql == VIEW_DEFINITIONS_QUERY => (id, json!({ "rows": [] })),
+                    crate::api::Need::Query { id, sql, .. } if sql == VIEWS_QUERY || sql == DEFINITIONS_QUERY => (id, json!({ "rows": [] })),
                     crate::api::Need::Query { id, sql, .. } if sql == KEY_COLUMNS_QUERY => (id, json!({ "rows": [["users", "id", "int"], ["users", "email", "varchar"], ["users", "name", "varchar"]] })),
                     crate::api::Need::Query { id, .. } => (id, json!({ "rows": [["users", "PRIMARY", "id", "int"], ["users", "email", "email", "varchar"]] })),
                 };
@@ -6380,13 +6394,58 @@ mod tests {
             let named = |name: &str| params.first().and_then(Value::as_str) == Some(name);
             let rows = match sql {
                 VIEWS_QUERY => vec![vec![json!("app"), json!("v"), json!("app"), json!(0)]],
-                VIEW_DEFINITIONS_QUERY if named("v") => vec![vec![json!("v"), json!("select from_days(`app`.`t`.`n`) AS `d` from `app`.`t`"), json!("app")]],
+                DEFINITIONS_QUERY if named("v") => vec![vec![json!("v"), json!("select from_days(`app`.`t`.`n`) AS `d` from `app`.`t`"), json!("app")]],
                 KEY_COLUMNS_QUERY if named("users") => vec![vec![json!("users"), json!("id"), json!("int"), json!("int"), Value::Null, json!("")]],
                 UNIQUE_KEYS_QUERY if named("users") => vec![vec![json!("users"), json!("PRIMARY"), json!("id"), json!("int")]],
                 _ => Vec::new(),
             };
             async move { Ok(Ok(rows)) }
         }
+    }
+
+    /// A server whose `tokens` has a CHECK the analysis reads (or none, without `checked`), which
+    /// writes down each catalog query it is asked with its parameters.
+    #[derive(Default)]
+    struct Checked {
+        checked: bool,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl reylo_engine_core::replay::ConcurrentAnswerer<MysqlDescribe> for Checked {
+        type Error = String;
+        fn describe(&self, _sql: &str) -> impl std::future::Future<Output = Result<Result<MysqlDescribe, reylo_engine_core::api::DbError>, String>> + Send {
+            let column = json!({ "name": "name", "type": 253, "flags": 0, "schema": "app", "org_table": "tokens", "org_name": "name" });
+            let described = serde_json::from_value(json!({ "columns": [column], "params": [] })).unwrap();
+            async move { Ok(Ok(described)) }
+        }
+        fn query(&self, sql: &str, params: &[Value]) -> impl std::future::Future<Output = Result<Result<Vec<Vec<Value>>, reylo_engine_core::api::DbError>, String>> + Send {
+            self.asked.lock().unwrap().push(format!("{sql} {params:?}"));
+            let checks = if self.checked { json!(r#"["((`kind` <> _utf8mb4\\'service\\') or (`name` is not null))"]"#) } else { Value::Null };
+            let typed = |name: &str| vec![json!("tokens"), json!(name), json!("varchar"), json!("varchar(10)"), json!(""), json!(""), json!("utf8mb4"), Value::Null, json!(0), json!("utf8mb4_0900_ai_ci")];
+            let rows = match sql {
+                DEFINITIONS_QUERY => vec![vec![json!("tokens"), Value::Null, json!("app"), checks]],
+                crate::mysql_params::TYPES_QUERY => vec![typed("kind"), typed("name")],
+                _ => Vec::new(),
+            };
+            async move { Ok(Ok(rows)) }
+        }
+    }
+
+    #[test]
+    fn a_tables_checks_cost_no_question_the_analysis_did_not_ask() {
+        use reylo_engine_core::replay::{run_concurrent, AnswerCache};
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let run = |checked: bool| {
+            let host = Checked { checked, ..Checked::default() };
+            let analysis = runtime.block_on(run_concurrent::<crate::api::Mysql, _>("select name from tokens where kind = 'service'", &host, &mut AnswerCache::until_cleared())).unwrap();
+            let mut asked = host.asked.into_inner().unwrap();
+            asked.sort();
+            (asked, analysis.columns[0].nullable)
+        };
+        let ((with, narrowed), (without, nullable)) = (run(true), run(false));
+        assert_eq!(with, without);
+        assert!(!narrowed && nullable, "{with:?}");
+        assert!(with.windows(2).all(|pair| pair[0] != pair[1]), "{with:?}");
     }
 
     /// A request for the columns alone reads the views, whose calls may make a column the server
@@ -6405,7 +6464,7 @@ mod tests {
             assert_eq!(columns.does, analysis.does, "{sql}");
             let (whole, alone) = (whole.0.into_inner().unwrap(), alone.0.into_inner().unwrap());
             let asks = |asked: &[String], text: &str| asked.iter().any(|sql| sql == text);
-            assert!(asks(&alone, VIEW_DEFINITIONS_QUERY) && asks(&whole, VIEW_DEFINITIONS_QUERY), "{sql}: {alone:?}");
+            assert!(asks(&alone, DEFINITIONS_QUERY) && asks(&whole, DEFINITIONS_QUERY), "{sql}: {alone:?}");
             assert!(alone.iter().all(|sql| whole.contains(sql)) && alone.len() < whole.len(), "{sql}: {whole:?} {alone:?}");
             // Keys only for the whole analysis; columns too, but for a view's, which its own query is read by.
             assert!(asks(&whole, UNIQUE_KEYS_QUERY) && !asks(&alone, UNIQUE_KEYS_QUERY), "{sql}: {alone:?}");
@@ -6430,7 +6489,7 @@ mod tests {
             let level = name.strip_prefix('v').and_then(|n| n.parse::<usize>().ok());
             match (sql, level) {
                 (VIEWS_QUERY, _) => (0..LEVELS).map(|k| vec![json!("app"), json!(view(k)), json!("app"), json!(0)]).collect(),
-                (VIEW_DEFINITIONS_QUERY, Some(k)) => {
+                (DEFINITIONS_QUERY, Some(k)) => {
                     let below = if k + 1 == LEVELS { "t".to_string() } else { view(k + 1) };
                     vec![vec![json!(name), json!(format!("select `app`.`{below}`.`d` AS `d` from `app`.`{below}`")), json!("app")]]
                 }

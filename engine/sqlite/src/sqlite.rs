@@ -18,6 +18,7 @@ use crate::host::{as_str, Host, Lazy};
 use crate::lex::{self, Lexed, Target};
 use crate::sqlite_tree::{self as tree, From, Node, Sel, Tree};
 use crate::types::{Cardinality, Field, FloatType, Kind, StatementKind, StringType, TupleType, Type};
+use reylo_engine_core::implied::{held, Condition};
 use reylo_engine_core::literal::{narrow, narrow_inside, Literal};
 
 /// What the analysis reasons in: a value's storage class by the affinity name SQLite gives it
@@ -1575,15 +1576,17 @@ fn cast_variable<'n>(n: &'n Node, extras: &Extras) -> Option<&'n String> {
 /// What a SELECT arm's WHERE proves of its own FROM items, by the strict tests at its top level
 /// (not the ON terms of outer joins SQLite moved there). A test
 /// narrows the columns `stable` holds of ([`Analyzer::stable`]), and reduces the outer-joined items
-/// of all it reads.
-fn level_of(sel: &Sel, extras: &Extras, stable: &dyn Fn(&Node) -> bool) -> Level {
+/// of all it reads. A table's CHECKs, by `tables`, narrow the columns that would fail one if NULL in
+/// the rows the tests keep ([`reylo_engine_core::implied`]).
+fn level_of(sel: &Sel, tables: &HashMap<String, crate::sqlite_tree::TableInfo>, extras: &Extras, stable: &dyn Fn(&Node) -> bool) -> Level {
     let own: HashSet<i64> = sel.from.iter().map(|f| f.cursor).collect();
     let outer: HashSet<i64> = sel.from.iter().filter(|f| f.outer).map(|f| f.cursor).collect();
     // A RIGHT or FULL JOIN null-extends the items before it after their inner joins' ON terms
     // removed rows: those terms narrow none of their columns.
     let extended: HashSet<i64> = sel.from.iter().filter(|f| f.left_of_right).map(|f| f.cursor).collect();
     let (mut narrowed, mut strict) = (HashSet::new(), HashSet::new());
-    for term in conjuncts(sel.where_.as_ref()).into_iter().filter(|t| !t.outer_on) {
+    let terms: Vec<&Node> = conjuncts(sel.where_.as_ref()).into_iter().filter(|t| !t.outer_on).collect();
+    for &term in &terms {
         for x in strict_all(term, extras).into_iter().filter(|x| x.op == "column" && own.contains(&x.cursor) && !(term.inner_on && extended.contains(&x.cursor))) {
             let Some(column) = x.column.clone() else { continue };
             strict.insert(x.cursor);
@@ -1592,9 +1595,59 @@ fn level_of(sel: &Sel, extras: &Extras, stable: &dyn Fn(&Node) -> bool) -> Level
             }
         }
     }
+    for item in &sel.from {
+        let Some(info) = item.table.as_ref().filter(|_| item.subquery.is_none() && !item.cte && !item.virtual_ && !item.tab_func).and_then(|t| tables.get(t)).filter(|info| !info.checks.is_empty()) else { continue };
+        // A generated column may be computed again where it is read.
+        let stored = |column: &str| info.columns.iter().any(|c| c.name == column && !c.generated);
+        let own = |n: &Node| n.column.clone().filter(|c| n.cursor == item.cursor && stored(c));
+        let tests = terms.iter().filter(|t| !(t.inner_on && item.left_of_right));
+        let mut facts: Vec<Condition> = tests.map(|t| condition(t, &own)).collect();
+        facts.extend(narrowed.iter().filter(|(cursor, column)| *cursor == item.cursor && stored(column)).map(|(_, column)| Condition::holds(column)));
+        let checks: Vec<Condition> = info.checks.iter().map(|c| condition(c, &|n| n.column.clone().filter(|c| stored(c)))).collect();
+        narrowed.extend(held(&checks, &facts, item.outer || item.left_of_right).into_iter().map(|column| (item.cursor, column)));
+    }
     let reduced = strict.into_iter().filter(|c| outer.contains(c)).collect();
     let lone = if sel.aggregate && !filled(sel) { own } else { HashSet::new() };
     Level { narrowed, reduced, lone, aggregating: 0, around: HashSet::new(), owned: HashSet::new(), tested: HashSet::new(), windowed: sel.window }
+}
+
+/// A CHECK or a test of a WHERE as [`reylo_engine_core::implied`] reads it, where `own` names each
+/// column of the one table whose row it is of. A column compares with a literal as written: any with
+/// a number, and one that converts no string to a number with a string, under a collation of
+/// SQLite's own.
+fn condition(n: &Node, own: &dyn Fn(&Node) -> Option<String>) -> Condition {
+    let column = |n: &Node| own(n).filter(|_| n.op == "column");
+    let numeric = |n: &Node| matches!(n.affinity.as_deref(), Some("integer" | "real" | "numeric"));
+    let one_of = |of: &Node, values: &[&Node]| {
+        let collated = of.coll.as_deref().is_none_or(|c| ["BINARY", "NOCASE", "RTRIM"].iter().any(|own| c.eq_ignore_ascii_case(own)));
+        // SQLite reads an integer past 64 bits as a REAL, which other integers equal.
+        let integer = |text: &str| text.parse::<i64>().ok().map(|n| Literal::Number(n.to_string()));
+        let literals = values.iter().map(|v| match (v.op.as_str(), v.left.as_deref()) {
+            ("string", _) if !numeric(of) && collated => v.value.clone().map(Literal::Text),
+            ("integer", _) => integer(v.value.as_deref()?),
+            ("neg", Some(digits)) if digits.op == "integer" => integer(&format!("-{}", digits.value.as_deref()?)),
+            ("truefalse", _) => integer(if v.value.as_deref()?.eq_ignore_ascii_case("true") { "1" } else { "0" }),
+            _ => None,
+        });
+        Some(Condition::one_of(column(of)?, literals.collect::<Option<_>>()?))
+    };
+    let read = |n: &Node| condition(n, own);
+    let known = match (n.op.as_str(), n.left.as_deref(), n.right.as_deref()) {
+        ("and", Some(l), Some(r)) => Some(Condition::All(vec![read(l), read(r)])),
+        ("or", Some(l), Some(r)) => Some(Condition::any(vec![read(l), read(r)])),
+        ("not", Some(l), _) => Some(Condition::not(read(l))),
+        ("isnull", Some(l), _) => column(l).map(Condition::Null),
+        ("notnull", Some(l), _) => column(l).map(Condition::holds),
+        ("in", Some(l), _) if n.select.is_none() => one_of(l, &n.list.iter().collect::<Vec<_>>()),
+        (op @ ("=" | "!="), Some(l), Some(r)) => {
+            let equal = one_of(l, &[r]).or_else(|| one_of(r, &[l])).unwrap_or_else(|| Condition::same((read(l), column(l)), (read(r), column(r))));
+            Some(if op == "=" { equal } else { Condition::not(equal) })
+        }
+        // Text a table that is not STRICT keeps in the column is false where it is no number, and is not 0.
+        ("column", ..) if numeric(n) => column(n).map(|c| Condition::OneOf(c, vec![Literal::Boolean(true)])),
+        _ => None,
+    };
+    known.unwrap_or(Condition::Other)
 }
 
 /// Which arguments of a call to a built-in make it NULL where they are NULL.
@@ -3095,7 +3148,7 @@ impl Analyzer<'_> {
     /// items: what the arm proves of them, and the cursors of the arms around it that are NULL
     /// where it reads them.
     fn level_within(&self, sel: &Sel, scope: &ScopeStack) -> Level {
-        let mut level = level_of(sel, self.extras, &|x| self.stable(x, scope));
+        let mut level = level_of(sel, &self.tree.tables, self.extras, &|x| self.stable(x, scope));
         level.tested = self.tested(sel, scope);
         level.reduced.extend(self.paired(sel));
         let outer = self.level.borrow();
