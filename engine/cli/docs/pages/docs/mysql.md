@@ -922,3 +922,4 @@ What Reylo can't type on MySQL, and what to do instead:
 | `explain` and `call`, whose rows MySQL describes only once they run | None: each is an error |
 | A file of several statements, such as a migration | Put each statement in a file of its own |
 | A change to any database the type check's account can see, since a query can read another database: Reylo analyzes your queries again | Grant that account only the databases your queries read |
+| Rows loaded by `import tablespace`, or by `exchange partition` on MySQL 8.0. MySQL doesn't test a `check` on them and still reports it as enforced, so a type read from the check can be wrong for them | Test the check again after loading. It fails if a row breaks it: `alter table t alter check c not enforced`, then `alter table t alter check c enforced` |
